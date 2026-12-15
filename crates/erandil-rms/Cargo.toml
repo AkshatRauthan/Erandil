@@ -5,8 +5,10 @@ edition.workspace = true
 
 [dependencies]
 erandil-domain = { path = "../erandil-domain" }
+chrono.workspace = true
 rust_decimal.workspace = true
+rust_decimal_macros.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rust_decimal_macros.workspace = true
+uuid.workspace = true

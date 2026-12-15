@@ -42,6 +42,19 @@ pub enum OrderStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaceOrderRequest {
+    pub account_id: Uuid,
+    pub symbol_id: SymbolId,
+    pub idempotency_key: Uuid,
+    pub side: Side,
+    pub order_type: OrderType,
+    pub product_type: ProductType,
+    pub qty: Decimal,
+    pub limit_price: Option<Decimal>,
+    pub trigger_price: Option<Decimal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Order {
     pub id: Uuid,
     pub account_id: Uuid,
@@ -59,4 +72,55 @@ pub struct Order {
     pub reject_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fill {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub account_id: Uuid,
+    pub symbol_id: SymbolId,
+    pub side: Side,
+    pub qty: Decimal,
+    pub price: Decimal,
+    pub brokerage: Decimal,
+    pub exchange_fee: Decimal,
+    pub taxes: Decimal,
+    pub executed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Position {
+    pub account_id: Uuid,
+    pub symbol_id: SymbolId,
+    pub product_type: ProductType,
+    pub net_qty: Decimal,
+    pub avg_entry_price: Decimal,
+    pub realized_pnl: Decimal,
+    pub blocked_margin: Decimal,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradingAccount {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub mode: String,
+    pub currency: String,
+    pub initial_capital: Decimal,
+    pub available_cash: Decimal,
+    pub blocked_margin: Decimal,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LedgerEntry {
+    pub id: i64,
+    pub account_id: Uuid,
+    pub ref_order_id: Option<Uuid>,
+    pub ref_fill_id: Option<Uuid>,
+    pub entry_type: String,
+    pub amount: Decimal,
+    pub balance_after: Decimal,
+    pub created_at: DateTime<Utc>,
 }

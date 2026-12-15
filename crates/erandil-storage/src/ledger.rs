@@ -1,0 +1,757 @@
+use chrono::NaiveDate;
+use erandil_domain::{
+    AssetClass, Exchange, Fill, Instrument, LedgerEntry, OptionType, Order, OrderStatus, OrderType,
+    Position, ProductType, Side, SymbolId, TradingAccount,
+};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+fn parse_exchange(s: &str) -> Exchange {
+    match s {
+        "NSE" => Exchange::Nse,
+        "NFO" => Exchange::Nfo,
+        "BSE" => Exchange::Bse,
+        "NASDAQ" => Exchange::Nasdaq,
+        "NYSE" => Exchange::Nyse,
+        _ => Exchange::Binance,
+    }
+}
+
+fn parse_asset_class(s: &str) -> AssetClass {
+    match s {
+        "EQUITY" => AssetClass::Equity,
+        "FUTURE" => AssetClass::Future,
+        "OPTION" => AssetClass::Option,
+        _ => AssetClass::Crypto,
+    }
+}
+
+fn parse_side(s: &str) -> Side {
+    if s == "SELL" { Side::Sell } else { Side::Buy }
+}
+
+fn side_str(s: Side) -> &'static str {
+    match s {
+        Side::Buy => "BUY",
+        Side::Sell => "SELL",
+    }
+}
+
+fn order_type_str(t: OrderType) -> &'static str {
+    match t {
+        OrderType::Market => "MARKET",
+        OrderType::Limit => "LIMIT",
+        OrderType::Sl => "SL",
+        OrderType::SlM => "SL_M",
+    }
+}
+
+fn parse_order_type(s: &str) -> OrderType {
+    match s {
+        "LIMIT" => OrderType::Limit,
+        "SL" => OrderType::Sl,
+        "SL_M" => OrderType::SlM,
+        _ => OrderType::Market,
+    }
+}
+
+fn product_type_str(p: ProductType) -> &'static str {
+    match p {
+        ProductType::Cnc => "CNC",
+        ProductType::Mis => "MIS",
+        ProductType::Nrml => "NRML",
+        ProductType::Spot => "SPOT",
+        ProductType::Perp => "PERP",
+    }
+}
+
+fn parse_product_type(s: &str) -> ProductType {
+    match s {
+        "CNC" => ProductType::Cnc,
+        "MIS" => ProductType::Mis,
+        "NRML" => ProductType::Nrml,
+        "PERP" => ProductType::Perp,
+        _ => ProductType::Spot,
+    }
+}
+
+fn status_str(st: OrderStatus) -> &'static str {
+    match st {
+        OrderStatus::PendingRms => "PENDING_RMS",
+        OrderStatus::Open => "OPEN",
+        OrderStatus::PartiallyFilled => "PARTIALLY_FILLED",
+        OrderStatus::Filled => "FILLED",
+        OrderStatus::Cancelled => "CANCELLED",
+        OrderStatus::Rejected => "REJECTED",
+    }
+}
+
+fn parse_status(s: &str) -> OrderStatus {
+    match s {
+        "PENDING_RMS" => OrderStatus::PendingRms,
+        "OPEN" => OrderStatus::Open,
+        "PARTIALLY_FILLED" => OrderStatus::PartiallyFilled,
+        "FILLED" => OrderStatus::Filled,
+        "CANCELLED" => OrderStatus::Cancelled,
+        _ => OrderStatus::Rejected,
+    }
+}
+
+/// Ensure at least one default paper trading account exists for Stage 2 testing.
+pub async fn ensure_demo_account(pool: &PgPool) -> anyhow::Result<TradingAccount> {
+    if let Some(row) = sqlx::query(
+        "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts ORDER BY updated_at ASC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?
+    {
+        return Ok(TradingAccount {
+            id: row.get("id"),
+            user_id: row.get("user_id"),
+            mode: row.get("mode"),
+            currency: row.get("currency"),
+            initial_capital: row.get("initial_capital"),
+            available_cash: row.get("available_cash"),
+            blocked_margin: row.get("blocked_margin"),
+            updated_at: row.get("updated_at"),
+        });
+    }
+
+    let mut tx = pool.begin().await?;
+    let user_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email, password_hash) VALUES ('trader@erandil.local', 'demo-hash') ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let initial = dec!(100000.00000000);
+    let row = sqlx::query(
+        r#"
+        INSERT INTO trading_accounts (user_id, mode, currency, initial_capital, available_cash, blocked_margin)
+        VALUES ($1, 'LIVE_PAPER', 'USDT', $2, $2, 0)
+        RETURNING id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at
+        "#,
+    )
+    .bind(user_id)
+    .bind(initial)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let account_id: Uuid = row.get("id");
+    sqlx::query(
+        "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, 'DEPOSIT', $2, $2)",
+    )
+    .bind(account_id)
+    .bind(initial)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(TradingAccount {
+        id: account_id,
+        user_id: row.get("user_id"),
+        mode: row.get("mode"),
+        currency: row.get("currency"),
+        initial_capital: row.get("initial_capital"),
+        available_cash: row.get("available_cash"),
+        blocked_margin: row.get("blocked_margin"),
+        updated_at: row.get("updated_at"),
+    })
+}
+
+pub async fn list_accounts(pool: &PgPool) -> anyhow::Result<Vec<TradingAccount>> {
+    let rows = sqlx::query(
+        "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts ORDER BY updated_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| TradingAccount {
+            id: row.get("id"),
+            user_id: row.get("user_id"),
+            mode: row.get("mode"),
+            currency: row.get("currency"),
+            initial_capital: row.get("initial_capital"),
+            available_cash: row.get("available_cash"),
+            blocked_margin: row.get("blocked_margin"),
+            updated_at: row.get("updated_at"),
+        })
+        .collect())
+}
+
+pub async fn get_account(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Option<TradingAccount>> {
+    let row = sqlx::query(
+        "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts WHERE id = $1",
+    )
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|row| TradingAccount {
+        id: row.get("id"),
+        user_id: row.get("user_id"),
+        mode: row.get("mode"),
+        currency: row.get("currency"),
+        initial_capital: row.get("initial_capital"),
+        available_cash: row.get("available_cash"),
+        blocked_margin: row.get("blocked_margin"),
+        updated_at: row.get("updated_at"),
+    }))
+}
+
+pub async fn get_instrument(pool: &PgPool, symbol_id: SymbolId) -> anyhow::Result<Option<Instrument>> {
+    let row = sqlx::query(
+        "SELECT symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, expiry, strike, option_type FROM instruments WHERE symbol_id = $1",
+    )
+    .bind(symbol_id.0 as i32)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(row.map(|r| {
+        let opt: Option<String> = r.get("option_type");
+        Instrument {
+            symbol_id: SymbolId(r.get::<i32, _>("symbol_id") as u32),
+            instrument_key: r.get("instrument_key"),
+            exchange: parse_exchange(r.get("exchange")),
+            symbol: r.get("symbol"),
+            asset_class: parse_asset_class(r.get("asset_class")),
+            lot_size: r.get("lot_size"),
+            tick_size: r.get("tick_size"),
+            expiry: r.get::<Option<NaiveDate>, _>("expiry"),
+            strike: r.get("strike"),
+            option_type: opt.and_then(|v| match v.trim() {
+                "CE" => Some(OptionType::Ce),
+                "PE" => Some(OptionType::Pe),
+                _ => None,
+            }),
+        }
+    }))
+}
+
+pub async fn get_position_qty(
+    pool: &PgPool,
+    account_id: Uuid,
+    symbol_id: SymbolId,
+    product_type: ProductType,
+) -> anyhow::Result<Decimal> {
+    let qty: Option<Decimal> = sqlx::query_scalar(
+        "SELECT net_qty FROM positions WHERE account_id = $1 AND symbol_id = $2 AND product_type = $3",
+    )
+    .bind(account_id)
+    .bind(symbol_id.0 as i32)
+    .bind(product_type_str(product_type))
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(qty.unwrap_or(Decimal::ZERO))
+}
+
+fn row_to_order(r: &sqlx::postgres::PgRow) -> Order {
+    Order {
+        id: r.get("id"),
+        account_id: r.get("account_id"),
+        symbol_id: SymbolId(r.get::<i32, _>("symbol_id") as u32),
+        idempotency_key: r.get("idempotency_key"),
+        side: parse_side(r.get("side")),
+        order_type: parse_order_type(r.get("order_type")),
+        product_type: parse_product_type(r.get("product_type")),
+        qty: r.get("qty"),
+        filled_qty: r.get("filled_qty"),
+        limit_price: r.get("limit_price"),
+        trigger_price: r.get("trigger_price"),
+        avg_fill_price: r.get("avg_fill_price"),
+        status: parse_status(r.get("status")),
+        reject_reason: r.get("reject_reason"),
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
+    }
+}
+
+pub async fn find_order_by_idempotency(
+    pool: &PgPool,
+    idempotency_key: Uuid,
+) -> anyhow::Result<Option<Order>> {
+    let row = sqlx::query("SELECT * FROM orders WHERE idempotency_key = $1")
+        .bind(idempotency_key)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.as_ref().map(row_to_order))
+}
+
+/// Atomically lock account row (`FOR UPDATE`), verify buying power, block margin, and persist OPEN order.
+pub async fn reserve_order_margin(
+    pool: &PgPool,
+    order: &Order,
+    reserved_margin: Decimal,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query(
+        "SELECT available_cash, blocked_margin FROM trading_accounts WHERE id = $1 FOR UPDATE",
+    )
+    .bind(order.account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let available_cash: Decimal = row.get("available_cash");
+    let blocked_margin: Decimal = row.get("blocked_margin");
+
+    if available_cash < reserved_margin {
+        anyhow::bail!(
+            "insufficient available cash in DB lock: required {reserved_margin}, available {available_cash}"
+        );
+    }
+
+    let new_cash = available_cash - reserved_margin;
+    let new_blocked = blocked_margin + reserved_margin;
+
+    sqlx::query(
+        "UPDATE trading_accounts SET available_cash = $1, blocked_margin = $2, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(new_cash)
+    .bind(new_blocked)
+    .bind(order.account_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO orders (id, account_id, symbol_id, idempotency_key, side, order_type, product_type, qty, filled_qty, limit_price, trigger_price, status, reserved_margin, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14)
+        "#,
+    )
+    .bind(order.id)
+    .bind(order.account_id)
+    .bind(order.symbol_id.0 as i32)
+    .bind(order.idempotency_key)
+    .bind(side_str(order.side))
+    .bind(order_type_str(order.order_type))
+    .bind(product_type_str(order.product_type))
+    .bind(order.qty)
+    .bind(order.limit_price)
+    .bind(order.trigger_price)
+    .bind(status_str(OrderStatus::Open))
+    .bind(reserved_margin)
+    .bind(order.created_at)
+    .bind(order.updated_at)
+    .execute(&mut *tx)
+    .await?;
+
+    if reserved_margin > Decimal::ZERO {
+        sqlx::query(
+            "INSERT INTO ledger_entries (account_id, ref_order_id, entry_type, amount, balance_after) VALUES ($1, $2, 'MARGIN_BLOCK', $3, $4)",
+        )
+        .bind(order.account_id)
+        .bind(order.id)
+        .bind(-reserved_margin)
+        .bind(new_cash)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Atomically settle a Fill inside PostgreSQL: release reserved margin, update order/position/account, append ledger + outbox.
+pub async fn settle_fill(pool: &PgPool, order: &Order, fill: &Fill) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+
+    let ord_row = sqlx::query(
+        "SELECT status, reserved_margin FROM orders WHERE id = $1 FOR UPDATE",
+    )
+    .bind(order.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let current_status: String = ord_row.get("status");
+    if current_status == "FILLED" || current_status == "CANCELLED" {
+        return Ok(());
+    }
+    let reserved_margin: Decimal = ord_row.get("reserved_margin");
+
+    let acc_row = sqlx::query(
+        "SELECT available_cash, blocked_margin FROM trading_accounts WHERE id = $1 FOR UPDATE",
+    )
+    .bind(order.account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let mut cash: Decimal = acc_row.get("available_cash");
+    let blocked: Decimal = acc_row.get("blocked_margin");
+
+    // 1. Update order
+    sqlx::query(
+        "UPDATE orders SET status = 'FILLED', filled_qty = $1, avg_fill_price = $2, reserved_margin = 0, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(order.filled_qty)
+    .bind(order.avg_fill_price)
+    .bind(order.id)
+    .execute(&mut *tx)
+    .await?;
+
+    // 2. Insert immutable fill
+    sqlx::query(
+        r#"
+        INSERT INTO fills (id, order_id, account_id, symbol_id, side, qty, price, brokerage, exchange_fee, taxes, executed_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        "#,
+    )
+    .bind(fill.id)
+    .bind(fill.order_id)
+    .bind(fill.account_id)
+    .bind(fill.symbol_id.0 as i32)
+    .bind(side_str(fill.side))
+    .bind(fill.qty)
+    .bind(fill.price)
+    .bind(fill.brokerage)
+    .bind(fill.exchange_fee)
+    .bind(fill.taxes)
+    .bind(fill.executed_at)
+    .execute(&mut *tx)
+    .await?;
+
+    // 3. Upsert position & compute realized PnL
+    let pos_row = sqlx::query(
+        "SELECT net_qty, avg_entry_price, realized_pnl FROM positions WHERE account_id = $1 AND symbol_id = $2 AND product_type = $3 FOR UPDATE",
+    )
+    .bind(order.account_id)
+    .bind(order.symbol_id.0 as i32)
+    .bind(product_type_str(order.product_type))
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (old_qty, old_avg, old_pnl) = pos_row
+        .map(|r| {
+            (
+                r.get::<Decimal, _>("net_qty"),
+                r.get::<Decimal, _>("avg_entry_price"),
+                r.get::<Decimal, _>("realized_pnl"),
+            )
+        })
+        .unwrap_or((Decimal::ZERO, Decimal::ZERO, Decimal::ZERO));
+
+    let (new_qty, new_avg, new_pnl) = match fill.side {
+        Side::Buy => {
+            let nq = old_qty + fill.qty;
+            let avg = if nq > Decimal::ZERO {
+                ((old_qty * old_avg) + (fill.qty * fill.price)) / nq
+            } else {
+                Decimal::ZERO
+            };
+            (nq, avg.round_dp(8), old_pnl)
+        }
+        Side::Sell => {
+            let realized = ((fill.price - old_avg) * fill.qty).round_dp(8);
+            let nq = old_qty - fill.qty;
+            let avg = if nq > Decimal::ZERO {
+                old_avg
+            } else {
+                Decimal::ZERO
+            };
+            (nq, avg, old_pnl + realized)
+        }
+    };
+
+    sqlx::query(
+        r#"
+        INSERT INTO positions (account_id, symbol_id, product_type, net_qty, avg_entry_price, realized_pnl, blocked_margin, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, 0, NOW())
+        ON CONFLICT (account_id, symbol_id, product_type) DO UPDATE SET
+            net_qty = EXCLUDED.net_qty,
+            avg_entry_price = EXCLUDED.avg_entry_price,
+            realized_pnl = EXCLUDED.realized_pnl,
+            updated_at = NOW()
+        "#,
+    )
+    .bind(order.account_id)
+    .bind(order.symbol_id.0 as i32)
+    .bind(product_type_str(order.product_type))
+    .bind(new_qty)
+    .bind(new_avg)
+    .bind(new_pnl)
+    .execute(&mut *tx)
+    .await?;
+
+    // 4. Release reserved margin and settle fill cash + fees in ledger
+    let new_blocked = (blocked - reserved_margin).max(Decimal::ZERO);
+    if reserved_margin > Decimal::ZERO {
+        cash += reserved_margin;
+        sqlx::query(
+            "INSERT INTO ledger_entries (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, 'MARGIN_RELEASE', $4, $5)",
+        )
+        .bind(order.account_id)
+        .bind(order.id)
+        .bind(fill.id)
+        .bind(reserved_margin)
+        .bind(cash)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let notional = (fill.qty * fill.price).round_dp(8);
+    let (fill_signed, entry_type) = match fill.side {
+        Side::Buy => (-notional, "FILL_DEBIT"),
+        Side::Sell => (notional, "FILL_CREDIT"),
+    };
+    cash += fill_signed;
+    sqlx::query(
+        "INSERT INTO ledger_entries (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(order.account_id)
+    .bind(order.id)
+    .bind(fill.id)
+    .bind(entry_type)
+    .bind(fill_signed)
+    .bind(cash)
+    .execute(&mut *tx)
+    .await?;
+
+    let total_fee = fill.brokerage + fill.exchange_fee + fill.taxes;
+    if total_fee > Decimal::ZERO {
+        cash -= total_fee;
+        sqlx::query(
+            "INSERT INTO ledger_entries (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, 'FEE', $4, $5)",
+        )
+        .bind(order.account_id)
+        .bind(order.id)
+        .bind(fill.id)
+        .bind(-total_fee)
+        .bind(cash)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    sqlx::query(
+        "UPDATE trading_accounts SET available_cash = $1, blocked_margin = $2, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(cash)
+    .bind(new_blocked)
+    .bind(order.account_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let outbox_payload = serde_json::json!({
+        "order_id": order.id,
+        "fill_id": fill.id,
+        "account_id": order.account_id,
+        "symbol_id": order.symbol_id.0,
+        "price": fill.price,
+        "qty": fill.qty
+    });
+    sqlx::query(
+        "INSERT INTO outbox_events (aggregate_type, aggregate_id, payload) VALUES ('FILL', $1, $2)",
+    )
+    .bind(fill.id.to_string())
+    .bind(outbox_payload)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Cancel an OPEN order in Postgres and release any reserved margin.
+pub async fn cancel_order_db(pool: &PgPool, order_id: Uuid) -> anyhow::Result<Option<Order>> {
+    let mut tx = pool.begin().await?;
+
+    let Some(ord_row) = sqlx::query("SELECT * FROM orders WHERE id = $1 FOR UPDATE")
+        .bind(order_id)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(None);
+    };
+
+    let status: String = ord_row.get("status");
+    if status != "OPEN" && status != "PARTIALLY_FILLED" {
+        return Ok(None);
+    }
+
+    let account_id: Uuid = ord_row.get("account_id");
+    let reserved_margin: Decimal = ord_row.get("reserved_margin");
+
+    let acc_row = sqlx::query(
+        "SELECT available_cash, blocked_margin FROM trading_accounts WHERE id = $1 FOR UPDATE",
+    )
+    .bind(account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let cash: Decimal = acc_row.get("available_cash");
+    let blocked: Decimal = acc_row.get("blocked_margin");
+    let new_cash = cash + reserved_margin;
+    let new_blocked = (blocked - reserved_margin).max(Decimal::ZERO);
+
+    sqlx::query(
+        "UPDATE trading_accounts SET available_cash = $1, blocked_margin = $2, updated_at = NOW() WHERE id = $3",
+    )
+    .bind(new_cash)
+    .bind(new_blocked)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let updated = sqlx::query(
+        "UPDATE orders SET status = 'CANCELLED', reserved_margin = 0, updated_at = NOW() WHERE id = $1 RETURNING *",
+    )
+    .bind(order_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if reserved_margin > Decimal::ZERO {
+        sqlx::query(
+            "INSERT INTO ledger_entries (account_id, ref_order_id, entry_type, amount, balance_after) VALUES ($1, $2, 'MARGIN_RELEASE', $3, $4)",
+        )
+        .bind(account_id)
+        .bind(order_id)
+        .bind(reserved_margin)
+        .bind(new_cash)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(Some(row_to_order(&updated)))
+}
+
+pub async fn list_orders(pool: &PgPool, account_id: Option<Uuid>) -> anyhow::Result<Vec<Order>> {
+    let rows = match account_id {
+        Some(aid) => {
+            sqlx::query("SELECT * FROM orders WHERE account_id = $1 ORDER BY created_at DESC LIMIT 100")
+                .bind(aid)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            sqlx::query("SELECT * FROM orders ORDER BY created_at DESC LIMIT 100")
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.iter().map(row_to_order).collect())
+}
+
+pub async fn list_fills(pool: &PgPool, account_id: Option<Uuid>) -> anyhow::Result<Vec<Fill>> {
+    let rows = match account_id {
+        Some(aid) => {
+            sqlx::query("SELECT * FROM fills WHERE account_id = $1 ORDER BY executed_at DESC LIMIT 100")
+                .bind(aid)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            sqlx::query("SELECT * FROM fills ORDER BY executed_at DESC LIMIT 100")
+                .fetch_all(pool)
+                .await?
+        }
+    };
+
+    Ok(rows
+        .into_iter()
+        .map(|r| Fill {
+            id: r.get("id"),
+            order_id: r.get("order_id"),
+            account_id: r.get("account_id"),
+            symbol_id: SymbolId(r.get::<i32, _>("symbol_id") as u32),
+            side: parse_side(r.get("side")),
+            qty: r.get("qty"),
+            price: r.get("price"),
+            brokerage: r.get("brokerage"),
+            exchange_fee: r.get("exchange_fee"),
+            taxes: r.get("taxes"),
+            executed_at: r.get("executed_at"),
+        })
+        .collect())
+}
+
+pub async fn list_positions(pool: &PgPool, account_id: Option<Uuid>) -> anyhow::Result<Vec<Position>> {
+    let rows = match account_id {
+        Some(aid) => {
+            sqlx::query("SELECT * FROM positions WHERE account_id = $1 ORDER BY updated_at DESC")
+                .bind(aid)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            sqlx::query("SELECT * FROM positions ORDER BY updated_at DESC")
+                .fetch_all(pool)
+                .await?
+        }
+    };
+
+    Ok(rows
+        .into_iter()
+        .map(|r| Position {
+            account_id: r.get("account_id"),
+            symbol_id: SymbolId(r.get::<i32, _>("symbol_id") as u32),
+            product_type: parse_product_type(r.get("product_type")),
+            net_qty: r.get("net_qty"),
+            avg_entry_price: r.get("avg_entry_price"),
+            realized_pnl: r.get("realized_pnl"),
+            blocked_margin: r.get("blocked_margin"),
+            updated_at: r.get("updated_at"),
+        })
+        .collect())
+}
+
+pub async fn list_ledger(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Vec<LedgerEntry>> {
+    let rows = sqlx::query(
+        "SELECT id, account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after, created_at FROM ledger_entries WHERE account_id = $1 ORDER BY id DESC LIMIT 200",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| LedgerEntry {
+            id: r.get("id"),
+            account_id: r.get("account_id"),
+            ref_order_id: r.get("ref_order_id"),
+            ref_fill_id: r.get("ref_fill_id"),
+            entry_type: r.get("entry_type"),
+            amount: r.get("amount"),
+            balance_after: r.get("balance_after"),
+            created_at: r.get("created_at"),
+        })
+        .collect())
+}
+
+/// Ledger Invariant Auditor: verifies `Initial + RealizedPnL - Fees == Cash + BlockedMargin + OpenCostBasis`.
+/// Returns absolute discrepancy (must be 0).
+pub async fn audit_account_invariant(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Decimal> {
+    let acc = get_account(pool, account_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("account not found"))?;
+
+    let realized_pnl: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(realized_pnl), 0) FROM positions WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await?;
+
+    let open_cost_basis: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(net_qty * avg_entry_price), 0) FROM positions WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await?;
+
+    let total_fees: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(brokerage + exchange_fee + taxes), 0) FROM fills WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await?;
+
+    let lhs = acc.initial_capital + realized_pnl - total_fees;
+    let rhs = acc.available_cash + acc.blocked_margin + open_cost_basis;
+    Ok((lhs - rhs).abs().round_dp(6))
+}

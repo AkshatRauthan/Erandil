@@ -1,22 +1,34 @@
 use axum::{
     Json, Router,
     extract::{
-        Query, State,
+        Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::get,
+    routing::{delete, get, post},
 };
-use erandil_domain::{Candle, MarketTick, SymbolId, SymbolInterner};
-use erandil_engine::MatchingEngine;
-use erandil_feed::{MarketFeed, binance::{BinanceFeed, fetch_recent_1m_klines}};
+use chrono::Utc;
+use erandil_domain::{
+    Candle, Fill, LedgerEntry, MarketTick, Order, OrderStatus, OrderType, PlaceOrderRequest,
+    Position, ProductType, Side, SymbolId, SymbolInterner, TradingAccount,
+};
+use erandil_engine::{EngineEvent, ExecutionOutcome, MatchingEngine};
+use erandil_feed::{
+    MarketFeed,
+    binance::{BinanceFeed, fetch_recent_1m_klines},
+};
+use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
-    CandleAggregator, cache_quote_redis, connect_postgres, connect_redis, query_candles,
-    seed_crypto_instruments, upsert_candles_1m,
+    CandleAggregator, audit_account_invariant, cache_quote_redis, cancel_order_db,
+    connect_postgres, connect_redis, ensure_demo_account, find_order_by_idempotency, get_account,
+    get_instrument, get_position_qty, list_accounts, list_fills, list_ledger, list_orders,
+    list_positions, query_candles, reserve_order_margin, seed_crypto_instruments, settle_fill,
+    upsert_candles_1m,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +37,7 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
 #[derive(Clone)]
 struct AppState {
@@ -66,6 +79,29 @@ fn default_limit() -> i64 {
 }
 
 #[derive(Deserialize)]
+struct AccountFilter {
+    account_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+struct CreateOrderBody {
+    pub account_id: Uuid,
+    pub symbol_id: u32,
+    pub idempotency_key: Option<Uuid>,
+    pub side: Side,
+    pub order_type: OrderType,
+    #[serde(default = "default_product")]
+    pub product_type: ProductType,
+    pub qty: Decimal,
+    pub limit_price: Option<Decimal>,
+    pub trigger_price: Option<Decimal>,
+}
+
+fn default_product() -> ProductType {
+    ProductType::Spot
+}
+
+#[derive(Deserialize)]
 struct WsClientCmd {
     op: String,
     #[serde(default)]
@@ -77,6 +113,13 @@ struct WsTickBatch<'a> {
     #[serde(rename = "type")]
     msg_type: &'static str,
     data: Vec<&'a MarketTick>,
+}
+
+#[derive(Serialize)]
+struct WsOrderUpdate<'a> {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    order: &'a Order,
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -121,18 +164,195 @@ async fn get_candles(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-async fn ws_stream(
-    ws: WebSocketUpgrade,
+async fn get_accounts(
     State(state): State<AppState>,
-) -> impl IntoResponse {
+) -> Result<Json<Vec<TradingAccount>>, (StatusCode, String)> {
+    list_accounts(&state.pool)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn place_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateOrderBody>,
+) -> Result<(StatusCode, Json<Order>), (StatusCode, String)> {
+    let idempotency_key = body
+        .idempotency_key
+        .or_else(|| {
+            headers
+                .get("Idempotency-Key")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| Uuid::parse_str(s).ok())
+        })
+        .unwrap_or_else(Uuid::new_v4);
+
+    if let Some(existing) = find_order_by_idempotency(&state.pool, idempotency_key)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    {
+        return Ok((StatusCode::OK, Json(existing)));
+    }
+
+    let symbol_id = SymbolId(body.symbol_id);
+    let instrument = get_instrument(&state.pool, symbol_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "instrument not found".to_string()))?;
+
+    let account = get_account(&state.pool, body.account_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "account not found".to_string()))?;
+
+    let pos_qty = get_position_qty(&state.pool, body.account_id, symbol_id, body.product_type)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let req = PlaceOrderRequest {
+        account_id: body.account_id,
+        symbol_id,
+        idempotency_key,
+        side: body.side,
+        order_type: body.order_type,
+        product_type: body.product_type,
+        qty: body.qty,
+        limit_price: body.limit_price,
+        trigger_price: body.trigger_price,
+    };
+
+    let latest_tick = state.engine.latest_quote(symbol_id);
+    let reserved_margin = pre_trade_check(
+        &req,
+        &instrument,
+        latest_tick.as_ref(),
+        account.available_cash,
+        pos_qty,
+        Utc::now(),
+    )
+    .map_err(|e| match e {
+        RmsError::StaleFeed { .. } => (StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
+        _ => (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
+    })?;
+
+    let now = Utc::now();
+    let order = Order {
+        id: Uuid::new_v4(),
+        account_id: body.account_id,
+        symbol_id,
+        idempotency_key,
+        side: body.side,
+        order_type: body.order_type,
+        product_type: body.product_type,
+        qty: body.qty,
+        filled_qty: Decimal::ZERO,
+        limit_price: body.limit_price,
+        trigger_price: body.trigger_price,
+        avg_fill_price: None,
+        status: OrderStatus::Open,
+        reject_reason: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    reserve_order_margin(&state.pool, &order, reserved_margin)
+        .await
+        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+
+    metrics::counter!("erandil_orders_placed_total").increment(1);
+
+    let outcome = state
+        .engine
+        .submit_order(order.clone())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    match outcome {
+        ExecutionOutcome::Filled { order: filled, fill } => {
+            settle_fill(&state.pool, &filled, &fill)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            metrics::counter!("erandil_fills_executed_total").increment(1);
+            Ok((StatusCode::CREATED, Json(filled)))
+        }
+        ExecutionOutcome::Opened { order: opened } => Ok((StatusCode::CREATED, Json(opened))),
+        ExecutionOutcome::Rejected { reason, .. } => {
+            let _ = cancel_order_db(&state.pool, order.id).await;
+            Err((StatusCode::UNPROCESSABLE_ENTITY, reason))
+        }
+    }
+}
+
+async fn cancel_order(
+    State(state): State<AppState>,
+    Path(order_id): Path<Uuid>,
+) -> Result<Json<Order>, (StatusCode, String)> {
+    let cancelled_db = cancel_order_db(&state.pool, order_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            "open order not found or already filled".to_string(),
+        ))?;
+
+    let _ = state
+        .engine
+        .cancel_order(cancelled_db.symbol_id, order_id)
+        .await;
+    Ok(Json(cancelled_db))
+}
+
+async fn get_orders(
+    State(state): State<AppState>,
+    Query(q): Query<AccountFilter>,
+) -> Result<Json<Vec<Order>>, (StatusCode, String)> {
+    list_orders(&state.pool, q.account_id)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn get_fills(
+    State(state): State<AppState>,
+    Query(q): Query<AccountFilter>,
+) -> Result<Json<Vec<Fill>>, (StatusCode, String)> {
+    list_fills(&state.pool, q.account_id)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn get_positions(
+    State(state): State<AppState>,
+    Query(q): Query<AccountFilter>,
+) -> Result<Json<Vec<Position>>, (StatusCode, String)> {
+    list_positions(&state.pool, q.account_id)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn get_ledger(
+    State(state): State<AppState>,
+    Path(account_id): Path<Uuid>,
+) -> Result<Json<Vec<LedgerEntry>>, (StatusCode, String)> {
+    list_ledger(&state.pool, account_id)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn ws_stream(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_ws_client(socket, state))
 }
 
-/// Edge-conflated (50ms latest-wins) WebSocket fan-out per connected terminal.
+/// Edge-conflated (50ms latest-wins) ticks + immediate execution updates over WebSocket.
 async fn handle_ws_client(socket: WebSocket, state: AppState) {
     metrics::gauge!("erandil_ws_active_connections").increment(1.0);
     let (mut sender, mut receiver) = socket.split();
     let mut tick_rx = state.tick_tx.subscribe();
+    let mut engine_rx = state.engine.subscribe_events();
 
     let mut subscribed: Option<HashSet<SymbolId>> = None;
     let mut conflated: HashMap<SymbolId, MarketTick> = HashMap::new();
@@ -153,6 +373,24 @@ async fn handle_ws_client(socket: WebSocket, state: AppState) {
                     }
                     metrics::counter!("erandil_ws_conflated_frames_total").increment(1);
                     conflated.clear();
+                }
+            }
+            ev_res = engine_rx.recv() => {
+                if let Ok(ev) = ev_res {
+                    let ord = match &ev {
+                        EngineEvent::OrderFilled { order, .. } => order,
+                        EngineEvent::OrderOpened { order } => order,
+                        EngineEvent::OrderCancelled { order } => order,
+                    };
+                    let msg = WsOrderUpdate {
+                        msg_type: "order_update",
+                        order: ord,
+                    };
+                    if let Ok(json) = serde_json::to_string(&msg) {
+                        if sender.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
             tick_res = tick_rx.recv() => {
@@ -219,6 +457,9 @@ async fn main() -> anyhow::Result<()> {
     let pool = connect_postgres(&database_url).await?;
     let mut redis_conn = connect_redis(&redis_url).await?;
     info!("connected to native PostgreSQL/TimescaleDB and Redis");
+
+    let demo_acc = ensure_demo_account(&pool).await?;
+    info!(account_id = %demo_acc.id, cash = %demo_acc.available_cash, "paper trading account ready");
 
     let interner = Arc::new(SymbolInterner::new());
     let engine = Arc::new(MatchingEngine::new());
@@ -289,6 +530,48 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Stage 2: Async settlement listener for resting Limit/SL orders filled on subsequent ticks
+    {
+        let mut ev_rx = engine.subscribe_events();
+        let pool_settle = pool.clone();
+        tokio::spawn(async move {
+            while let Ok(ev) = ev_rx.recv().await {
+                if let EngineEvent::OrderFilled { order, fill } = ev {
+                    if let Err(e) = settle_fill(&pool_settle, &order, &fill).await {
+                        error!(order_id = %order.id, error = %e, "failed to settle resting fill");
+                    } else {
+                        metrics::counter!("erandil_fills_executed_total").increment(1);
+                    }
+                }
+            }
+        });
+    }
+
+    // Stage 2: Background Ledger Invariant Auditor (runs every 15s)
+    {
+        let pool_audit = pool.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                ticker.tick().await;
+                if let Ok(accounts) = list_accounts(&pool_audit).await {
+                    for acc in accounts {
+                        match audit_account_invariant(&pool_audit, acc.id).await {
+                            Ok(diff) => {
+                                metrics::gauge!("erandil_ledger_invariant_discrepancy", "account_id" => acc.id.to_string())
+                                    .set(diff.to_string().parse::<f64>().unwrap_or(0.0));
+                                if diff > Decimal::ZERO {
+                                    error!(account_id = %acc.id, %diff, "P0 LEDGER INVARIANT VIOLATION");
+                                }
+                            }
+                            Err(e) => warn!(account_id = %acc.id, error = %e, "invariant audit failed"),
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     // Cold-path batch writer: flush 1m candles to TimescaleDB every 3 seconds
     {
         let pool_flush = pool.clone();
@@ -319,6 +602,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/instruments", get(list_instruments))
         .route("/api/v1/quotes", get(list_quotes))
         .route("/api/v1/candles", get(get_candles))
+        .route("/api/v1/accounts", get(get_accounts))
+        .route("/api/v1/orders", post(place_order).get(get_orders))
+        .route("/api/v1/orders/{id}", delete(cancel_order))
+        .route("/api/v1/fills", get(get_fills))
+        .route("/api/v1/positions", get(get_positions))
+        .route("/api/v1/ledger/{account_id}", get(get_ledger))
         .route("/ws/stream", get(ws_stream))
         .layer(CorsLayer::permissive())
         .with_state(state);

@@ -8,5 +8,9 @@ erandil-domain = { path = "../erandil-domain" }
 erandil-rms = { path = "../erandil-rms" }
 tokio.workspace = true
 dashmap.workspace = true
+chrono.workspace = true
 rust_decimal.workspace = true
+rust_decimal_macros.workspace = true
+uuid.workspace = true
 tracing.workspace = true
+metrics.workspace = true

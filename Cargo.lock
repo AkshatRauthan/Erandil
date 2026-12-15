@@ -491,6 +491,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "chrono",
  "dotenvy",
  "erandil-domain",
  "erandil-engine",
@@ -502,6 +503,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "redis",
+ "rust_decimal",
  "rustls",
  "serde",
  "serde_json",
@@ -509,6 +511,7 @@ dependencies = [
  "tokio",
  "tower-http",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -527,12 +530,16 @@ dependencies = [
 name = "erandil-engine"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dashmap",
  "erandil-domain",
  "erandil-rms",
+ "metrics",
  "rust_decimal",
+ "rust_decimal_macros",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -559,10 +566,12 @@ dependencies = [
 name = "erandil-rms"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "erandil-domain",
  "rust_decimal",
  "rust_decimal_macros",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
@@ -579,6 +588,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
