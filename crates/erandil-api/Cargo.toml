@@ -1,0 +1,22 @@
+[package]
+name = "erandil-api"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+erandil-domain = { path = "../erandil-domain" }
+erandil-feed = { path = "../erandil-feed" }
+erandil-rms = { path = "../erandil-rms" }
+erandil-engine = { path = "../erandil-engine" }
+erandil-storage = { path = "../erandil-storage" }
+erandil-telemetry = { path = "../erandil-telemetry" }
+tokio.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+dotenvy.workspace = true

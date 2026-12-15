@@ -1,0 +1,11 @@
+[package]
+name = "erandil-telemetry"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "erandil-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+erandil-domain = { path = "../erandil-domain" }
+erandil-rms = { path = "../erandil-rms" }
+tokio.workspace = true
+dashmap.workspace = true
+rust_decimal.workspace = true
+tracing.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "erandil-storage"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+erandil-domain = { path = "../erandil-domain" }
+sqlx.workspace = true
+redis.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
