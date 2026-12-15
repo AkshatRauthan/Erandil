@@ -8,6 +8,7 @@ members = [
     "crates/erandil-storage",
     "crates/erandil-telemetry",
     "crates/erandil-api",
+    "crates/erandil-bench",
 ]
 
 [workspace.package]

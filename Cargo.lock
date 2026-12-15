@@ -516,6 +516,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "erandil-bench"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "erandil-domain",
+ "erandil-engine",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "erandil-domain"
 version = "0.1.0"
 dependencies = [

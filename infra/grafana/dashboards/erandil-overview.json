@@ -1,0 +1,47 @@
+{
+  "title": "Erandil — Trading Engine Overview",
+  "uid": "erandil-overview",
+  "timezone": "browser",
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Ticks Ingested Rate (ticks/sec)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "rate(erandil_ticks_ingested_total[1m])", "legendFormat": "{{exchange}}" }]
+    },
+    {
+      "id": 2,
+      "title": "Order Match Latency p99 (us)",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "histogram_quantile(0.99, rate(erandil_engine_match_duration_us_bucket[1m]))", "legendFormat": "p99 (us)" }]
+    },
+    {
+      "id": 3,
+      "title": "Orders & Fills",
+      "type": "stat",
+      "gridPos": { "x": 0, "y": 8, "w": 8, "h": 6 },
+      "targets": [
+        { "expr": "erandil_orders_placed_total", "legendFormat": "Orders" },
+        { "expr": "erandil_fills_executed_total", "legendFormat": "Fills" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Active WS Connections",
+      "type": "stat",
+      "gridPos": { "x": 8, "y": 8, "w": 8, "h": 6 },
+      "targets": [{ "expr": "erandil_ws_active_connections", "legendFormat": "WS Clients" }]
+    },
+    {
+      "id": 5,
+      "title": "Ledger Invariant Discrepancy",
+      "type": "stat",
+      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 6 },
+      "targets": [{ "expr": "max(erandil_ledger_invariant_discrepancy)", "legendFormat": "Max Drift" }]
+    }
+  ]
+}

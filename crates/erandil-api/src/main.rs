@@ -39,11 +39,17 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
+#[derive(Clone)]
+struct RateBucket {
+    tokens: f64,
+    last_refill: Instant,
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -55,6 +61,26 @@ struct AppState {
     tick_tx: broadcast::Sender<MarketTick>,
     replay_tick_tx: broadcast::Sender<MarketTick>,
     replay_sessions: Arc<DashMap<Uuid, Arc<ReplayController>>>,
+    order_rate_limits: Arc<DashMap<Uuid, RateBucket>>,
+}
+
+fn check_order_rate_limit(map: &DashMap<Uuid, RateBucket>, account_id: Uuid) -> bool {
+    const CAPACITY: f64 = 30.0;
+    const REFILL_PER_SEC: f64 = 20.0;
+    let now = Instant::now();
+    let mut entry = map.entry(account_id).or_insert(RateBucket {
+        tokens: CAPACITY,
+        last_refill: now,
+    });
+    let elapsed = now.duration_since(entry.last_refill).as_secs_f64();
+    entry.tokens = (entry.tokens + elapsed * REFILL_PER_SEC).min(CAPACITY);
+    entry.last_refill = now;
+    if entry.tokens >= 1.0 {
+        entry.tokens -= 1.0;
+        true
+    } else {
+        false
+    }
 }
 
 #[derive(Serialize)]
@@ -363,6 +389,12 @@ async fn place_order(
     headers: HeaderMap,
     Json(body): Json<CreateOrderBody>,
 ) -> Result<(StatusCode, Json<Order>), (StatusCode, String)> {
+    if !check_order_rate_limit(&state.order_rate_limits, body.account_id) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "order rate limit exceeded (max 20/s)".to_string(),
+        ));
+    }
     let idempotency_key = body
         .idempotency_key
         .or_else(|| {
@@ -870,6 +902,7 @@ async fn main() -> anyhow::Result<()> {
         tick_tx,
         replay_tick_tx,
         replay_sessions,
+        order_rate_limits: Arc::new(DashMap::new()),
     };
 
     let app = Router::new()

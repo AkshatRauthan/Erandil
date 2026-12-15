@@ -1,0 +1,13 @@
+[package]
+name = "erandil-bench"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+erandil-domain = { path = "../erandil-domain" }
+erandil-engine = { path = "../erandil-engine" }
+tokio.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+rust_decimal_macros.workspace = true
+uuid.workspace = true
