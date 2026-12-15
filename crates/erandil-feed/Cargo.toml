@@ -19,3 +19,4 @@ futures-util.workspace = true
 reqwest.workspace = true
 dashmap.workspace = true
 metrics.workspace = true
+uuid.workspace = true

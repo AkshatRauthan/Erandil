@@ -109,42 +109,46 @@ pub async fn ensure_demo_account(pool: &PgPool) -> anyhow::Result<TradingAccount
     .await?;
     tx.commit().await?;
 
-    for (currency, initial) in [
-        ("USDT", dec!(100000.00000000)),
-        ("INR", dec!(1000000.00000000)),
-        ("USD", dec!(100000.00000000)),
-    ] {
-        let exists: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM trading_accounts WHERE user_id = $1 AND currency = $2 LIMIT 1",
-        )
-        .bind(user_id)
-        .bind(currency)
-        .fetch_optional(pool)
-        .await?;
-
-        if exists.is_none() {
-            let mut tx = pool.begin().await?;
-            let acc_id: Uuid = sqlx::query_scalar(
-                r#"
-                INSERT INTO trading_accounts (user_id, mode, currency, initial_capital, available_cash, blocked_margin)
-                VALUES ($1, 'LIVE_PAPER', $2, $3, $3, 0)
-                RETURNING id
-                "#,
+    for mode in ["LIVE_PAPER", "REPLAY_SANDBOX"] {
+        for (currency, initial) in [
+            ("USDT", dec!(100000.00000000)),
+            ("INR", dec!(1000000.00000000)),
+            ("USD", dec!(100000.00000000)),
+        ] {
+            let exists: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM trading_accounts WHERE user_id = $1 AND mode = $2 AND currency = $3 LIMIT 1",
             )
             .bind(user_id)
+            .bind(mode)
             .bind(currency)
-            .bind(initial)
-            .fetch_one(&mut *tx)
+            .fetch_optional(pool)
             .await?;
 
-            sqlx::query(
-                "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, 'DEPOSIT', $2, $2)",
-            )
-            .bind(acc_id)
-            .bind(initial)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
+            if exists.is_none() {
+                let mut tx = pool.begin().await?;
+                let acc_id: Uuid = sqlx::query_scalar(
+                    r#"
+                    INSERT INTO trading_accounts (user_id, mode, currency, initial_capital, available_cash, blocked_margin)
+                    VALUES ($1, $2, $3, $4, $4, 0)
+                    RETURNING id
+                    "#,
+                )
+                .bind(user_id)
+                .bind(mode)
+                .bind(currency)
+                .bind(initial)
+                .fetch_one(&mut *tx)
+                .await?;
+
+                sqlx::query(
+                    "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, 'DEPOSIT', $2, $2)",
+                )
+                .bind(acc_id)
+                .bind(initial)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+            }
         }
     }
 
@@ -759,4 +763,73 @@ pub async fn audit_account_invariant(pool: &PgPool, account_id: Uuid) -> anyhow:
     let lhs = acc.initial_capital + realized_pnl - total_fees;
     let rhs = acc.available_cash + acc.blocked_margin + open_cost_basis;
     Ok((lhs - rhs).abs().round_dp(6))
+}
+
+/// Reset a virtual paper or replay sandbox account back to its initial capital.
+pub async fn reset_account(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Option<TradingAccount>> {
+    let mut tx = pool.begin().await?;
+    let Some(row) = sqlx::query(
+        "SELECT id, user_id, mode, currency, initial_capital FROM trading_accounts WHERE id = $1 FOR UPDATE",
+    )
+    .bind(account_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    let initial: Decimal = row.get("initial_capital");
+
+    sqlx::query(
+        "UPDATE orders SET status = 'CANCELLED', reserved_margin = 0, updated_at = NOW() WHERE account_id = $1 AND status IN ('OPEN', 'PARTIALLY_FILLED')",
+    )
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM fills WHERE account_id = $1")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM positions WHERE account_id = $1")
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "UPDATE trading_accounts SET available_cash = $1, blocked_margin = 0, updated_at = NOW() WHERE id = $2",
+    )
+    .bind(initial)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, 'RESET', $2, $2)",
+    )
+    .bind(account_id)
+    .bind(initial)
+    .execute(&mut *tx)
+    .await?;
+
+    let updated = sqlx::query(
+        "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts WHERE id = $1",
+    )
+    .bind(account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Some(TradingAccount {
+        id: updated.get("id"),
+        user_id: updated.get("user_id"),
+        mode: updated.get("mode"),
+        currency: updated.get("currency"),
+        initial_capital: updated.get("initial_capital"),
+        available_cash: updated.get("available_cash"),
+        blocked_margin: updated.get("blocked_margin"),
+        updated_at: updated.get("updated_at"),
+    }))
 }

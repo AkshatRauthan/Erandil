@@ -492,6 +492,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "dashmap",
  "dotenvy",
  "erandil-domain",
  "erandil-engine",
@@ -561,6 +562,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

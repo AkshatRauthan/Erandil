@@ -1,5 +1,6 @@
 pub mod binance;
 pub mod india;
+pub mod replay;
 pub mod subscription;
 pub mod us;
 

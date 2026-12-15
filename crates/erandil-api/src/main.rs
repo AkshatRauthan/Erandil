@@ -6,9 +6,10 @@ use axum::{
     },
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
 };
 use chrono::Utc;
+use dashmap::DashMap;
 use erandil_domain::{
     Candle, Fill, LedgerEntry, MarketTick, OptionGreeks, Order, OrderStatus, OrderType,
     PlaceOrderRequest, Position, ProductType, Side, SymbolId, SymbolInterner, TradingAccount,
@@ -19,6 +20,7 @@ use erandil_feed::{
     MarketFeed,
     binance::{BinanceFeed, fetch_recent_1m_klines},
     india::SimulatedNseFeed,
+    replay::{ReplayController, ReplaySessionInfo},
     us::SimulatedUsFeed,
 };
 use erandil_rms::{RmsError, pre_trade_check};
@@ -26,7 +28,7 @@ use erandil_storage::{
     CandleAggregator, audit_account_invariant, cache_quote_redis, cancel_order_db,
     connect_postgres, connect_redis, ensure_demo_account, find_order_by_idempotency, get_account,
     get_instrument, get_position_qty, list_accounts, list_fills, list_ledger, list_orders,
-    list_positions, query_candles, reserve_order_margin, seed_crypto_instruments,
+    list_positions, query_candles, reserve_order_margin, reset_account, seed_crypto_instruments,
     seed_indian_instruments, seed_us_and_perp_instruments, settle_fill, upsert_candles_1m,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -49,7 +51,10 @@ struct AppState {
     pool: PgPool,
     interner: Arc<SymbolInterner>,
     engine: Arc<MatchingEngine>,
+    replay_engine: Arc<MatchingEngine>,
     tick_tx: broadcast::Sender<MarketTick>,
+    replay_tick_tx: broadcast::Sender<MarketTick>,
+    replay_sessions: Arc<DashMap<Uuid, Arc<ReplayController>>>,
 }
 
 #[derive(Serialize)]
@@ -255,6 +260,104 @@ async fn get_accounts(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
+async fn reset_account_handler(
+    State(state): State<AppState>,
+    Path(account_id): Path<Uuid>,
+) -> Result<Json<TradingAccount>, (StatusCode, String)> {
+    reset_account(&state.pool, account_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .ok_or((StatusCode::NOT_FOUND, "account not found".to_string()))
+}
+
+#[derive(Deserialize)]
+struct StartReplayBody {
+    symbol_id: u32,
+    #[serde(default = "default_interval")]
+    interval: String,
+    #[serde(default = "default_limit")]
+    limit: i64,
+    #[serde(default = "default_speed")]
+    speed: u32,
+}
+
+fn default_speed() -> u32 {
+    1
+}
+
+#[derive(Deserialize)]
+struct ControlReplayBody {
+    action: String,
+    speed: Option<u32>,
+    seek_index: Option<usize>,
+}
+
+async fn start_replay(
+    State(state): State<AppState>,
+    Json(body): Json<StartReplayBody>,
+) -> Result<(StatusCode, Json<ReplaySessionInfo>), (StatusCode, String)> {
+    let symbol_id = SymbolId(body.symbol_id);
+    let candles = query_candles(&state.pool, symbol_id, &body.interval, body.limit)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if candles.is_empty() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "no historical candles found for symbol_id in TimescaleDB".to_string(),
+        ));
+    }
+
+    let ctrl = ReplayController::new(symbol_id, candles, body.speed);
+    let info = ctrl.info();
+    state.replay_sessions.insert(ctrl.id, ctrl.clone());
+
+    let tx = state.replay_tick_tx.clone();
+    tokio::spawn(async move {
+        ctrl.run(tx).await;
+    });
+
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+async fn list_replays(State(state): State<AppState>) -> Json<Vec<ReplaySessionInfo>> {
+    Json(
+        state
+            .replay_sessions
+            .iter()
+            .map(|r| r.value().info())
+            .collect(),
+    )
+}
+
+async fn control_replay(
+    State(state): State<AppState>,
+    Path(session_id): Path<Uuid>,
+    Json(body): Json<ControlReplayBody>,
+) -> Result<Json<ReplaySessionInfo>, (StatusCode, String)> {
+    let ctrl = state
+        .replay_sessions
+        .get(&session_id)
+        .map(|r| r.value().clone())
+        .ok_or((StatusCode::NOT_FOUND, "replay session not found".to_string()))?;
+
+    match body.action.as_str() {
+        "play" | "resume" => ctrl.play(),
+        "pause" => ctrl.pause(),
+        "stop" => ctrl.stop(),
+        _ => {}
+    }
+    if let Some(spd) = body.speed {
+        ctrl.set_speed(spd);
+    }
+    if let Some(idx) = body.seek_index {
+        ctrl.seek(idx);
+    }
+
+    Ok(Json(ctrl.info()))
+}
+
 async fn place_order(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -304,7 +407,12 @@ async fn place_order(
         trigger_price: body.trigger_price,
     };
 
-    let latest_tick = state.engine.latest_quote(symbol_id);
+    let target_engine = if account.mode == "REPLAY_SANDBOX" {
+        &state.replay_engine
+    } else {
+        &state.engine
+    };
+    let latest_tick = target_engine.latest_quote(symbol_id);
     let reserved_margin = pre_trade_check(
         &req,
         &instrument,
@@ -344,8 +452,7 @@ async fn place_order(
 
     metrics::counter!("erandil_orders_placed_total").increment(1);
 
-    let outcome = state
-        .engine
+    let outcome = target_engine
         .submit_order(order.clone())
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -425,16 +532,35 @@ async fn get_ledger(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-async fn ws_stream(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws_client(socket, state))
+#[derive(Deserialize)]
+struct WsQuery {
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+async fn ws_stream(
+    ws: WebSocketUpgrade,
+    Query(q): Query<WsQuery>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let is_replay = q.mode.as_deref() == Some("replay");
+    ws.on_upgrade(move |socket| handle_ws_client(socket, state, is_replay))
 }
 
 /// Edge-conflated (50ms latest-wins) ticks + immediate execution updates over WebSocket.
-async fn handle_ws_client(socket: WebSocket, state: AppState) {
+async fn handle_ws_client(socket: WebSocket, state: AppState, is_replay: bool) {
     metrics::gauge!("erandil_ws_active_connections").increment(1.0);
     let (mut sender, mut receiver) = socket.split();
-    let mut tick_rx = state.tick_tx.subscribe();
-    let mut engine_rx = state.engine.subscribe_events();
+    let mut tick_rx = if is_replay {
+        state.replay_tick_tx.subscribe()
+    } else {
+        state.tick_tx.subscribe()
+    };
+    let mut engine_rx = if is_replay {
+        state.replay_engine.subscribe_events()
+    } else {
+        state.engine.subscribe_events()
+    };
 
     let mut subscribed: Option<HashSet<SymbolId>> = None;
     let mut conflated: HashMap<SymbolId, MarketTick> = HashMap::new();
@@ -545,8 +671,11 @@ async fn main() -> anyhow::Result<()> {
 
     let interner = Arc::new(SymbolInterner::new());
     let engine = Arc::new(MatchingEngine::new());
+    let replay_engine = Arc::new(MatchingEngine::new());
     let candle_agg = Arc::new(CandleAggregator::new());
     let (tick_tx, _) = broadcast::channel::<MarketTick>(4096);
+    let (replay_tick_tx, _) = broadcast::channel::<MarketTick>(4096);
+    let replay_sessions = Arc::new(DashMap::new());
 
     let default_symbols = ["btcusdt", "ethusdt", "solusdt", "bnbusdt"];
     let seeded = seed_crypto_instruments(&pool, &interner, &default_symbols).await?;
@@ -651,6 +780,29 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Stage 5: Replay tick dispatcher + resting settlement listener
+    {
+        let mut r_rx = replay_tick_tx.subscribe();
+        let r_eng = replay_engine.clone();
+        tokio::spawn(async move {
+            while let Ok(tick) = r_rx.recv().await {
+                r_eng.on_tick(tick);
+            }
+        });
+
+        let mut r_ev_rx = replay_engine.subscribe_events();
+        let pool_r = pool.clone();
+        tokio::spawn(async move {
+            while let Ok(ev) = r_ev_rx.recv().await {
+                if let EngineEvent::OrderFilled { order, fill } = ev {
+                    if let Err(e) = settle_fill(&pool_r, &order, &fill).await {
+                        error!(order_id = %order.id, error = %e, "failed to settle replay fill");
+                    }
+                }
+            }
+        });
+    }
+
     // Stage 2: Async settlement listener for resting Limit/SL orders filled on subsequent ticks
     {
         let mut ev_rx = engine.subscribe_events();
@@ -714,7 +866,10 @@ async fn main() -> anyhow::Result<()> {
         pool,
         interner,
         engine,
+        replay_engine,
         tick_tx,
+        replay_tick_tx,
+        replay_sessions,
     };
 
     let app = Router::new()
@@ -725,6 +880,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/candles", get(get_candles))
         .route("/api/v1/option-chain", get(get_option_chain))
         .route("/api/v1/accounts", get(get_accounts))
+        .route("/api/v1/accounts/{id}/reset", post(reset_account_handler))
+        .route("/api/v1/replay/sessions", post(start_replay).get(list_replays))
+        .route("/api/v1/replay/sessions/{id}", patch(control_replay))
         .route("/api/v1/orders", post(place_order).get(get_orders))
         .route("/api/v1/orders/{id}", delete(cancel_order))
         .route("/api/v1/fills", get(get_fills))
