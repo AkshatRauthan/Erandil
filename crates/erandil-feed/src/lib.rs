@@ -1,6 +1,7 @@
 pub mod binance;
 pub mod india;
 pub mod subscription;
+pub mod us;
 
 use async_trait::async_trait;
 use erandil_domain::MarketTick;

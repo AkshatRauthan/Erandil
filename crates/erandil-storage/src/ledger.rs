@@ -109,7 +109,11 @@ pub async fn ensure_demo_account(pool: &PgPool) -> anyhow::Result<TradingAccount
     .await?;
     tx.commit().await?;
 
-    for (currency, initial) in [("USDT", dec!(100000.00000000)), ("INR", dec!(1000000.00000000))] {
+    for (currency, initial) in [
+        ("USDT", dec!(100000.00000000)),
+        ("INR", dec!(1000000.00000000)),
+        ("USD", dec!(100000.00000000)),
+    ] {
         let exists: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM trading_accounts WHERE user_id = $1 AND currency = $2 LIMIT 1",
         )

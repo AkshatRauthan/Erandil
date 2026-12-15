@@ -19,6 +19,7 @@ use erandil_feed::{
     MarketFeed,
     binance::{BinanceFeed, fetch_recent_1m_klines},
     india::SimulatedNseFeed,
+    us::SimulatedUsFeed,
 };
 use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
@@ -26,7 +27,7 @@ use erandil_storage::{
     connect_postgres, connect_redis, ensure_demo_account, find_order_by_idempotency, get_account,
     get_instrument, get_position_qty, list_accounts, list_fills, list_ledger, list_orders,
     list_positions, query_candles, reserve_order_margin, seed_crypto_instruments,
-    seed_indian_instruments, settle_fill, upsert_candles_1m,
+    seed_indian_instruments, seed_us_and_perp_instruments, settle_fill, upsert_candles_1m,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -554,6 +555,9 @@ async fn main() -> anyhow::Result<()> {
     let india_count = seed_indian_instruments(&pool, &interner).await?;
     info!(count = india_count, "seeded Indian NSE/NFO instruments & option chain");
 
+    let us_perp_count = seed_us_and_perp_instruments(&pool, &interner).await?;
+    info!(count = us_perp_count, "seeded US Equities & Crypto Perpetuals");
+
     // Stage 1: Background historical 1m kline backfill into TimescaleDB
     {
         let pool_bf = pool.clone();
@@ -597,6 +601,28 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move {
             if let Err(e) = feed.run(tx).await {
                 error!(error = %e, "SimulatedNseFeed exited");
+            }
+        });
+    }
+
+    // Stage 4: Live Binance USD-M Perpetuals WebSocket + Simulated US Equities
+    {
+        let perp_feed = BinanceFeed::new_futures(
+            vec!["btcusdt".to_string(), "ethusdt".to_string()],
+            interner.clone(),
+        );
+        let tx = tick_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = perp_feed.run(tx).await {
+                error!(error = %e, "BinancePerpFeed exited");
+            }
+        });
+
+        let us_feed = SimulatedUsFeed::new(interner.clone());
+        let tx_us = tick_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = us_feed.run(tx_us).await {
+                error!(error = %e, "SimulatedUsFeed exited");
             }
         });
     }

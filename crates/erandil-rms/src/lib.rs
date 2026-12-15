@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use erandil_domain::{
-    AssetClass, Instrument, MarketTick, OrderType, PlaceOrderRequest, ProductType, Side,
+    AssetClass, Instrument, MarketTick, OrderType, PlaceOrderRequest, Position, ProductType, Side,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -196,6 +196,50 @@ pub fn pre_trade_check(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct LiquidationCheck {
+    pub unrealized_mtm: Decimal,
+    pub maintenance_margin: Decimal,
+    pub equity: Decimal,
+    pub should_liquidate: bool,
+}
+
+/// Evaluate whether an account's leveraged positions (PERP / FUTURE / MIS) breach maintenance margin.
+pub fn evaluate_liquidation(
+    available_cash: Decimal,
+    blocked_margin: Decimal,
+    positions: &[(&Position, Decimal)], // (position, current_mark_price)
+    maint_margin_ratio: Decimal,       // e.g. 0.05 (5% of notional)
+) -> LiquidationCheck {
+    let mut unrealized_mtm = Decimal::ZERO;
+    let mut maint_margin = Decimal::ZERO;
+
+    for (pos, mark_price) in positions {
+        if pos.net_qty == Decimal::ZERO {
+            continue;
+        }
+        let mtm = ((mark_price - pos.avg_entry_price) * pos.net_qty).round_dp(8);
+        unrealized_mtm += mtm;
+        if matches!(
+            pos.product_type,
+            ProductType::Perp | ProductType::Mis | ProductType::Nrml
+        ) {
+            let notional = (pos.net_qty.abs() * mark_price).round_dp(8);
+            maint_margin += (notional * maint_margin_ratio).round_dp(8);
+        }
+    }
+
+    let equity = available_cash + blocked_margin + unrealized_mtm;
+    let should_liquidate = maint_margin > Decimal::ZERO && equity < maint_margin;
+
+    LiquidationCheck {
+        unrealized_mtm,
+        maintenance_margin: maint_margin,
+        equity,
+        should_liquidate,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +327,22 @@ mod tests {
             now,
         );
         assert!(matches!(res, Err(RmsError::InsufficientHoldings { .. })));
+    }
+
+    #[test]
+    fn triggers_liquidation_when_equity_falls_below_maintenance_margin() {
+        let pos = Position {
+            account_id: Uuid::new_v4(),
+            symbol_id: SymbolId(1),
+            product_type: ProductType::Perp,
+            net_qty: dec!(1),
+            avg_entry_price: dec!(50000),
+            realized_pnl: Decimal::ZERO,
+            blocked_margin: dec!(10000),
+            updated_at: Utc::now(),
+        };
+        // Price drops to 40,000 -> -10,000 MTM; equity = 500 + 10000 - 10000 = 500 < 2000 maint
+        let check = evaluate_liquidation(dec!(500), dec!(10000), &[(&pos, dec!(40000))], dec!(0.05));
+        assert!(check.should_liquidate);
     }
 }

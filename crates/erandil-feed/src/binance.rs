@@ -13,10 +13,11 @@ use tokio::sync::broadcast;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{info, warn};
 
-/// Real-time, zero-key Binance Spot WebSocket feed (@bookTicker + @trade).
+/// Real-time, zero-key Binance Spot or USD-M Futures WebSocket feed (@bookTicker + @trade).
 pub struct BinanceFeed {
     symbols: Vec<String>,
     interner: Arc<SymbolInterner>,
+    is_futures: bool,
 }
 
 impl BinanceFeed {
@@ -24,6 +25,15 @@ impl BinanceFeed {
         Self {
             symbols: symbols.into_iter().map(|s| s.to_lowercase()).collect(),
             interner,
+            is_futures: false,
+        }
+    }
+
+    pub fn new_futures(symbols: Vec<String>, interner: Arc<SymbolInterner>) -> Self {
+        Self {
+            symbols: symbols.into_iter().map(|s| s.to_lowercase()).collect(),
+            interner,
+            is_futures: true,
         }
     }
 
@@ -34,10 +44,14 @@ impl BinanceFeed {
             .flat_map(|s| vec![format!("{s}@bookTicker"), format!("{s}@trade")])
             .collect();
         let query = streams.join("/");
-        vec![
-            format!("wss://stream.binance.com:443/stream?streams={query}"),
-            format!("wss://data-stream.binance.vision/stream?streams={query}"),
-        ]
+        if self.is_futures {
+            vec![format!("wss://fstream.binance.com/stream?streams={query}")]
+        } else {
+            vec![
+                format!("wss://stream.binance.com:443/stream?streams={query}"),
+                format!("wss://data-stream.binance.vision/stream?streams={query}"),
+            ]
+        }
     }
 }
 
@@ -70,12 +84,17 @@ struct TradePayload {
 #[async_trait]
 impl MarketFeed for BinanceFeed {
     fn name(&self) -> &'static str {
-        "binance-spot-ws"
+        if self.is_futures {
+            "binance-perp-ws"
+        } else {
+            "binance-spot-ws"
+        }
     }
 
     async fn run(&self, tx: broadcast::Sender<MarketTick>) -> Result<(), FeedError> {
         let latest_quotes: DashMap<SymbolId, MarketTick> = DashMap::new();
         let urls = self.stream_urls();
+        let suffix = if self.is_futures { "_PERP" } else { "" };
         let mut url_idx = 0usize;
         let mut backoff_secs = 1u64;
 
@@ -92,9 +111,12 @@ impl MarketFeed for BinanceFeed {
                     while let Some(msg) = read.next().await {
                         match msg {
                             Ok(Message::Text(text)) => {
-                                if let Some(tick) =
-                                    parse_combined_message(&text, &self.interner, &latest_quotes)
-                                {
+                                if let Some(tick) = parse_combined_message(
+                                    &text,
+                                    &self.interner,
+                                    &latest_quotes,
+                                    suffix,
+                                ) {
                                     let staleness_ms =
                                         (Utc::now() - tick.timestamp).num_milliseconds().max(0);
                                     metrics::counter!("erandil_ticks_ingested_total", "exchange" => "BINANCE")
@@ -137,6 +159,7 @@ fn parse_combined_message(
     text: &str,
     interner: &SymbolInterner,
     latest_quotes: &DashMap<SymbolId, MarketTick>,
+    symbol_suffix: &str,
 ) -> Option<MarketTick> {
     let envelope: CombinedStreamMsg = serde_json::from_str(text).ok()?;
     let now = Utc::now();
@@ -149,7 +172,7 @@ fn parse_combined_message(
         let bq = Decimal::from_str(&bt.bid_qty).ok()?;
         let aq = Decimal::from_str(&bt.ask_qty).ok()?;
 
-        let key = format!("BINANCE:{}", bt.s.to_uppercase());
+        let key = format!("BINANCE:{}{}", bt.s.to_uppercase(), symbol_suffix);
         let symbol_id = interner.intern(&key);
 
         let mut entry = latest_quotes.entry(symbol_id).or_insert_with(|| MarketTick {
@@ -180,7 +203,7 @@ fn parse_combined_message(
         let qty = Decimal::from_str(&tr.q).ok()?;
         let ts = DateTime::from_timestamp_millis(tr.trade_time_ms).unwrap_or(now);
 
-        let key = format!("BINANCE:{}", tr.s.to_uppercase());
+        let key = format!("BINANCE:{}{}", tr.s.to_uppercase(), symbol_suffix);
         let symbol_id = interner.intern(&key);
 
         let mut entry = latest_quotes.entry(symbol_id).or_insert_with(|| MarketTick {
@@ -284,12 +307,12 @@ mod tests {
         let quotes = DashMap::new();
 
         let bt = r#"{"stream":"btcusdt@bookTicker","data":{"u":1,"s":"BTCUSDT","b":"95000.50","B":"1.25","a":"95001.00","A":"0.80"}}"#;
-        let t1 = parse_combined_message(bt, &interner, &quotes).expect("should parse bookTicker");
+        let t1 = parse_combined_message(bt, &interner, &quotes, "").expect("should parse bookTicker");
         assert_eq!(t1.bid, Decimal::from_str("95000.50").unwrap());
         assert_eq!(t1.ask, Decimal::from_str("95001.00").unwrap());
 
         let tr = r#"{"stream":"btcusdt@trade","data":{"e":"trade","E":1700000000000,"s":"BTCUSDT","t":10,"p":"95000.75","q":"0.10","T":1700000000000,"m":false,"M":true}}"#;
-        let t2 = parse_combined_message(tr, &interner, &quotes).expect("should parse trade");
+        let t2 = parse_combined_message(tr, &interner, &quotes, "").expect("should parse trade");
         assert_eq!(t2.ltp, Decimal::from_str("95000.75").unwrap());
         assert_eq!(t1.symbol_id, t2.symbol_id);
     }

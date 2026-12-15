@@ -156,6 +156,70 @@ pub async fn seed_indian_instruments(
     Ok(count)
 }
 
+/// Seed US Equities (`NASDAQ:AAPL`, `NASDAQ:NVDA`, `NYSE:SPY`) and Crypto Perpetuals (`BTCUSDT_PERP`, `ETHUSDT_PERP`).
+pub async fn seed_us_and_perp_instruments(
+    pool: &PgPool,
+    interner: &SymbolInterner,
+) -> anyhow::Result<usize> {
+    let mut count = 0usize;
+
+    for (key, exch, sym) in [
+        ("NASDAQ:AAPL", "NASDAQ", "AAPL"),
+        ("NASDAQ:NVDA", "NASDAQ", "NVDA"),
+        ("NYSE:SPY", "NYSE", "SPY"),
+    ] {
+        let id = interner.intern(key);
+        sqlx::query(
+            r#"
+            INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, is_active)
+            VALUES ($1, $2, $3, $4, 'EQUITY', 1, 0.01, TRUE)
+            ON CONFLICT (instrument_key) DO UPDATE SET is_active = TRUE
+            "#,
+        )
+        .bind(id.0 as i32)
+        .bind(key)
+        .bind(exch)
+        .bind(sym)
+        .execute(pool)
+        .await?;
+
+        let db_id: i32 = sqlx::query_scalar("SELECT symbol_id FROM instruments WHERE instrument_key = $1")
+            .bind(key)
+            .fetch_one(pool)
+            .await?;
+        interner.register(key, SymbolId(db_id as u32));
+        count += 1;
+    }
+
+    for (key, sym) in [
+        ("BINANCE:BTCUSDT_PERP", "BTCUSDT_PERP"),
+        ("BINANCE:ETHUSDT_PERP", "ETHUSDT_PERP"),
+    ] {
+        let id = interner.intern(key);
+        sqlx::query(
+            r#"
+            INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, is_active)
+            VALUES ($1, $2, 'BINANCE', $3, 'FUTURE', 0.001, 0.01, TRUE)
+            ON CONFLICT (instrument_key) DO UPDATE SET is_active = TRUE
+            "#,
+        )
+        .bind(id.0 as i32)
+        .bind(key)
+        .bind(sym)
+        .execute(pool)
+        .await?;
+
+        let db_id: i32 = sqlx::query_scalar("SELECT symbol_id FROM instruments WHERE instrument_key = $1")
+            .bind(key)
+            .fetch_one(pool)
+            .await?;
+        interner.register(key, SymbolId(db_id as u32));
+        count += 1;
+    }
+
+    Ok(count)
+}
+
 /// Bulk upsert 1-minute candles into TimescaleDB `candles_1m` using UNNEST.
 pub async fn upsert_candles_1m(pool: &PgPool, candles: &[Candle]) -> anyhow::Result<()> {
     if candles.is_empty() {
