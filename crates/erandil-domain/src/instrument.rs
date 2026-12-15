@@ -95,6 +95,17 @@ impl SymbolInterner {
         id
     }
 
+    pub fn register(&self, instrument_key: &str, id: SymbolId) {
+        self.key_to_id.insert(instrument_key.to_string(), id);
+        self.id_to_key.insert(id, instrument_key.to_string());
+        let next = id.0 + 1;
+        let _ = self.next_id.fetch_max(next, Ordering::Relaxed);
+    }
+
+    pub fn get_id(&self, instrument_key: &str) -> Option<SymbolId> {
+        self.key_to_id.get(instrument_key).map(|v| *v)
+    }
+
     pub fn resolve(&self, id: SymbolId) -> Option<String> {
         self.id_to_key.get(&id).map(|v| v.clone())
     }

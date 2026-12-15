@@ -1,5 +1,7 @@
 use chrono::{DateTime, Utc};
-use erandil_domain::{Instrument, MarketTick, OrderType, PlaceOrderRequest, ProductType, Side};
+use erandil_domain::{
+    AssetClass, Instrument, MarketTick, OrderType, PlaceOrderRequest, ProductType, Side,
+};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use thiserror::Error;
@@ -98,15 +100,13 @@ pub fn pre_trade_check(
         validate_feed_freshness(tick, now)?;
     }
 
-    // Spot / CNC cash & holdings rules
-    match (req.product_type, req.side) {
-        (ProductType::Spot | ProductType::Cnc, Side::Buy) => {
+    // Segment-specific margin & holdings rules
+    match (instrument.asset_class, req.product_type, req.side) {
+        (AssetClass::Option, _, Side::Buy) => {
+            // Option buyers pay 100% premium upfront
             let ref_price = match req.order_type {
                 OrderType::Limit | OrderType::Sl => req.limit_price.unwrap_or(tick.ask),
-                OrderType::Market | OrderType::SlM => {
-                    // Reserve 1% buffer on Market/SL-M to cover spread/slippage
-                    (tick.ask * dec!(1.01)).round_dp(8)
-                }
+                OrderType::Market | OrderType::SlM => (tick.ask * dec!(1.01)).round_dp(8),
             };
             let notional = (req.qty * ref_price).round_dp(8);
             let est_fee = compute_fee(notional, DEFAULT_FEE_BPS);
@@ -119,7 +119,57 @@ pub fn pre_trade_check(
             }
             Ok(required)
         }
-        (ProductType::Spot | ProductType::Cnc, Side::Sell) => {
+        (AssetClass::Option, _, Side::Sell) => {
+            // Option writers block ~15% of strike notional + premium
+            let strike_or_ref = instrument.strike.unwrap_or(tick.bid);
+            let notional = (req.qty * strike_or_ref).round_dp(8);
+            let premium = (req.qty * tick.bid).round_dp(8);
+            let span_margin = (notional * dec!(0.15)).round_dp(8);
+            let est_fee = compute_fee(premium, DEFAULT_FEE_BPS);
+            let required = span_margin + premium + est_fee;
+            if available_cash < required {
+                return Err(RmsError::InsufficientMargin {
+                    required,
+                    available: available_cash,
+                });
+            }
+            Ok(required)
+        }
+        (AssetClass::Future, prod, _) => {
+            let ref_price = req.limit_price.unwrap_or(tick.ask);
+            let notional = (req.qty * ref_price).round_dp(8);
+            let margin_rate = if prod == ProductType::Mis {
+                dec!(0.10)
+            } else {
+                dec!(0.15)
+            };
+            let est_fee = compute_fee(notional, DEFAULT_FEE_BPS);
+            let required = (notional * margin_rate).round_dp(8) + est_fee;
+            if available_cash < required {
+                return Err(RmsError::InsufficientMargin {
+                    required,
+                    available: available_cash,
+                });
+            }
+            Ok(required)
+        }
+        (_, ProductType::Spot | ProductType::Cnc, Side::Buy) => {
+            let ref_price = match req.order_type {
+                OrderType::Limit | OrderType::Sl => req.limit_price.unwrap_or(tick.ask),
+                OrderType::Market | OrderType::SlM => (tick.ask * dec!(1.01)).round_dp(8),
+            };
+            let notional = (req.qty * ref_price).round_dp(8);
+            let est_fee = compute_fee(notional, DEFAULT_FEE_BPS);
+            let required = notional + est_fee;
+            if available_cash < required {
+                return Err(RmsError::InsufficientMargin {
+                    required,
+                    available: available_cash,
+                });
+            }
+            Ok(required)
+        }
+        (_, ProductType::Spot | ProductType::Cnc, Side::Sell) => {
             if current_position_qty < req.qty {
                 return Err(RmsError::InsufficientHoldings {
                     requested: req.qty,
@@ -128,8 +178,8 @@ pub fn pre_trade_check(
             }
             Ok(Decimal::ZERO)
         }
-        // Leveraged segments (MIS / NRML / PERP) — expanded in Stage 3 & 4
-        (_, _) => {
+        // Equity MIS (5x intraday) / Crypto Perp (5x default)
+        (_, _, _) => {
             let ref_price = req.limit_price.unwrap_or(tick.ask);
             let notional = (req.qty * ref_price).round_dp(8);
             let est_margin = (notional * dec!(0.20)).round_dp(8);

@@ -99,59 +99,60 @@ fn parse_status(s: &str) -> OrderStatus {
     }
 }
 
-/// Ensure at least one default paper trading account exists for Stage 2 testing.
+/// Ensure default paper trading accounts (USDT + INR) exist for Stage 2 & Stage 3 testing.
 pub async fn ensure_demo_account(pool: &PgPool) -> anyhow::Result<TradingAccount> {
-    if let Some(row) = sqlx::query(
-        "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts ORDER BY updated_at ASC LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await?
-    {
-        return Ok(TradingAccount {
-            id: row.get("id"),
-            user_id: row.get("user_id"),
-            mode: row.get("mode"),
-            currency: row.get("currency"),
-            initial_capital: row.get("initial_capital"),
-            available_cash: row.get("available_cash"),
-            blocked_margin: row.get("blocked_margin"),
-            updated_at: row.get("updated_at"),
-        });
-    }
-
     let mut tx = pool.begin().await?;
     let user_id: Uuid = sqlx::query_scalar(
         "INSERT INTO users (email, password_hash) VALUES ('trader@erandil.local', 'demo-hash') ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id",
     )
     .fetch_one(&mut *tx)
     .await?;
-
-    let initial = dec!(100000.00000000);
-    let row = sqlx::query(
-        r#"
-        INSERT INTO trading_accounts (user_id, mode, currency, initial_capital, available_cash, blocked_margin)
-        VALUES ($1, 'LIVE_PAPER', 'USDT', $2, $2, 0)
-        RETURNING id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at
-        "#,
-    )
-    .bind(user_id)
-    .bind(initial)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    let account_id: Uuid = row.get("id");
-    sqlx::query(
-        "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, 'DEPOSIT', $2, $2)",
-    )
-    .bind(account_id)
-    .bind(initial)
-    .execute(&mut *tx)
-    .await?;
-
     tx.commit().await?;
 
+    for (currency, initial) in [("USDT", dec!(100000.00000000)), ("INR", dec!(1000000.00000000))] {
+        let exists: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM trading_accounts WHERE user_id = $1 AND currency = $2 LIMIT 1",
+        )
+        .bind(user_id)
+        .bind(currency)
+        .fetch_optional(pool)
+        .await?;
+
+        if exists.is_none() {
+            let mut tx = pool.begin().await?;
+            let acc_id: Uuid = sqlx::query_scalar(
+                r#"
+                INSERT INTO trading_accounts (user_id, mode, currency, initial_capital, available_cash, blocked_margin)
+                VALUES ($1, 'LIVE_PAPER', $2, $3, $3, 0)
+                RETURNING id
+                "#,
+            )
+            .bind(user_id)
+            .bind(currency)
+            .bind(initial)
+            .fetch_one(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, 'DEPOSIT', $2, $2)",
+            )
+            .bind(acc_id)
+            .bind(initial)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+    }
+
+    let row = sqlx::query(
+        "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts WHERE user_id = $1 ORDER BY currency ASC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+
     Ok(TradingAccount {
-        id: account_id,
+        id: row.get("id"),
         user_id: row.get("user_id"),
         mode: row.get("mode"),
         currency: row.get("currency"),

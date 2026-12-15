@@ -10,25 +10,28 @@ use axum::{
 };
 use chrono::Utc;
 use erandil_domain::{
-    Candle, Fill, LedgerEntry, MarketTick, Order, OrderStatus, OrderType, PlaceOrderRequest,
-    Position, ProductType, Side, SymbolId, SymbolInterner, TradingAccount,
+    Candle, Fill, LedgerEntry, MarketTick, OptionGreeks, Order, OrderStatus, OrderType,
+    PlaceOrderRequest, Position, ProductType, Side, SymbolId, SymbolInterner, TradingAccount,
+    black_scholes_greeks, implied_volatility,
 };
 use erandil_engine::{EngineEvent, ExecutionOutcome, MatchingEngine};
 use erandil_feed::{
     MarketFeed,
     binance::{BinanceFeed, fetch_recent_1m_klines},
+    india::SimulatedNseFeed,
 };
 use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
     CandleAggregator, audit_account_invariant, cache_quote_redis, cancel_order_db,
     connect_postgres, connect_redis, ensure_demo_account, find_order_by_idempotency, get_account,
     get_instrument, get_position_qty, list_accounts, list_fills, list_ledger, list_orders,
-    list_positions, query_candles, reserve_order_margin, seed_crypto_instruments, settle_fill,
-    upsert_candles_1m,
+    list_positions, query_candles, reserve_order_margin, seed_crypto_instruments,
+    seed_indian_instruments, settle_fill, upsert_candles_1m,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -162,6 +165,84 @@ async fn get_candles(
         .await
         .map(Json)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+#[derive(Serialize)]
+struct OptionChainLeg {
+    symbol_id: u32,
+    instrument_key: String,
+    ltp: Option<Decimal>,
+    bid: Option<Decimal>,
+    ask: Option<Decimal>,
+    open_interest: Option<u64>,
+    greeks: Option<OptionGreeks>,
+}
+
+#[derive(Serialize)]
+struct OptionChainRow {
+    strike: i32,
+    ce: OptionChainLeg,
+    pe: OptionChainLeg,
+}
+
+#[derive(Serialize)]
+struct OptionChainResponse {
+    underlying: &'static str,
+    spot_price: Option<Decimal>,
+    expiry: &'static str,
+    strikes: Vec<OptionChainRow>,
+}
+
+async fn get_option_chain(State(state): State<AppState>) -> Json<OptionChainResponse> {
+    let spot_tick = state
+        .interner
+        .get_id("NSE:NIFTY50")
+        .and_then(|id| state.engine.latest_quote(id));
+    let spot_price = spot_tick.as_ref().map(|t| t.ltp);
+    let spot_f64 = spot_price.and_then(|d| d.to_f64()).unwrap_or(24650.0);
+
+    let t_years = 7.0 / 365.0;
+    let r = 0.065;
+
+    let build_leg = |strike: i32, is_call: bool| -> OptionChainLeg {
+        let suffix = if is_call { "CE" } else { "PE" };
+        let key = format!("NFO:NIFTY26DEC{strike}{suffix}");
+        let sym_id = state.interner.intern(&key);
+        let tick = state.engine.latest_quote(sym_id);
+
+        let greeks = tick.as_ref().and_then(|t| {
+            t.ltp.to_f64().map(|mkt| {
+                let iv = implied_volatility(mkt, spot_f64, strike as f64, t_years, r, is_call);
+                black_scholes_greeks(spot_f64, strike as f64, t_years, r, iv, is_call)
+            })
+        });
+
+        OptionChainLeg {
+            symbol_id: sym_id.0,
+            instrument_key: key,
+            ltp: tick.as_ref().map(|t| t.ltp),
+            bid: tick.as_ref().map(|t| t.bid),
+            ask: tick.as_ref().map(|t| t.ask),
+            open_interest: tick.and_then(|t| t.open_interest),
+            greeks,
+        }
+    };
+
+    let strikes = (24400..=24900)
+        .step_by(50)
+        .map(|strike| OptionChainRow {
+            strike,
+            ce: build_leg(strike, true),
+            pe: build_leg(strike, false),
+        })
+        .collect();
+
+    Json(OptionChainResponse {
+        underlying: "NSE:NIFTY50",
+        spot_price,
+        expiry: "2026-12-31",
+        strikes,
+    })
 }
 
 async fn get_accounts(
@@ -470,6 +551,9 @@ async fn main() -> anyhow::Result<()> {
     let seeded = seed_crypto_instruments(&pool, &interner, &default_symbols).await?;
     info!(count = seeded.len(), "seeded Binance Spot instruments");
 
+    let india_count = seed_indian_instruments(&pool, &interner).await?;
+    info!(count = india_count, "seeded Indian NSE/NFO instruments & option chain");
+
     // Stage 1: Background historical 1m kline backfill into TimescaleDB
     {
         let pool_bf = pool.clone();
@@ -502,6 +586,17 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move {
             if let Err(e) = feed.run(tx).await {
                 error!(error = %e, "BinanceFeed exited");
+            }
+        });
+    }
+
+    // Stage 3: Indian NSE Equity + NIFTY Futures + Option Chain feed
+    {
+        let feed = SimulatedNseFeed::new(interner.clone());
+        let tx = tick_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = feed.run(tx).await {
+                error!(error = %e, "SimulatedNseFeed exited");
             }
         });
     }
@@ -602,6 +697,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/instruments", get(list_instruments))
         .route("/api/v1/quotes", get(list_quotes))
         .route("/api/v1/candles", get(get_candles))
+        .route("/api/v1/option-chain", get(get_option_chain))
         .route("/api/v1/accounts", get(get_accounts))
         .route("/api/v1/orders", post(place_order).get(get_orders))
         .route("/api/v1/orders/{id}", delete(cancel_order))

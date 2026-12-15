@@ -57,9 +57,103 @@ pub async fn seed_crypto_instruments(
             .fetch_one(pool)
             .await?;
         let db_id: i32 = row.get("symbol_id");
-        seeded.push((SymbolId(db_id as u32), upper));
+        let auth_id = SymbolId(db_id as u32);
+        interner.register(&key, auth_id);
+        seeded.push((auth_id, upper));
     }
     Ok(seeded)
+}
+
+/// Seed Indian NSE Equities, NIFTY Futures, and NIFTY Option Chain (ATM ± 5 strikes).
+pub async fn seed_indian_instruments(
+    pool: &PgPool,
+    interner: &SymbolInterner,
+) -> anyhow::Result<usize> {
+    let mut count = 0usize;
+
+    let equities = [
+        ("NSE:RELIANCE", "NSE", "RELIANCE"),
+        ("NSE:TCS", "NSE", "TCS"),
+        ("NSE:HDFCBANK", "NSE", "HDFCBANK"),
+        ("NSE:NIFTY50", "NSE", "NIFTY50"),
+    ];
+
+    for (key, exch, sym) in equities {
+        let id = interner.intern(key);
+        sqlx::query(
+            r#"
+            INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, is_active)
+            VALUES ($1, $2, $3, $4, 'EQUITY', 1, 0.05, TRUE)
+            ON CONFLICT (instrument_key) DO UPDATE SET is_active = TRUE
+            "#,
+        )
+        .bind(id.0 as i32)
+        .bind(key)
+        .bind(exch)
+        .bind(sym)
+        .execute(pool)
+        .await?;
+
+        let db_id: i32 = sqlx::query_scalar("SELECT symbol_id FROM instruments WHERE instrument_key = $1")
+            .bind(key)
+            .fetch_one(pool)
+            .await?;
+        interner.register(key, SymbolId(db_id as u32));
+        count += 1;
+    }
+
+    // NIFTY Futures
+    let fut_key = "NFO:NIFTY_FUT";
+    let fut_id = interner.intern(fut_key);
+    sqlx::query(
+        r#"
+        INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, expiry, is_active)
+        VALUES ($1, $2, 'NFO', 'NIFTY_FUT', 'FUTURE', 75, 0.05, '2026-12-31', TRUE)
+        ON CONFLICT (instrument_key) DO UPDATE SET is_active = TRUE
+        "#,
+    )
+    .bind(fut_id.0 as i32)
+    .bind(fut_key)
+    .execute(pool)
+    .await?;
+    let fut_db_id: i32 = sqlx::query_scalar("SELECT symbol_id FROM instruments WHERE instrument_key = $1")
+        .bind(fut_key)
+        .fetch_one(pool)
+        .await?;
+    interner.register(fut_key, SymbolId(fut_db_id as u32));
+    count += 1;
+
+    // NIFTY Options (24400..=24900 step 50, CE & PE)
+    for strike in (24400..=24900).step_by(50) {
+        for opt_type in ["CE", "PE"] {
+            let sym = format!("NIFTY26DEC{strike}{opt_type}");
+            let key = format!("NFO:{sym}");
+            let id = interner.intern(&key);
+            sqlx::query(
+                r#"
+                INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, expiry, strike, option_type, is_active)
+                VALUES ($1, $2, 'NFO', $3, 'OPTION', 75, 0.05, '2026-12-31', $4, $5, TRUE)
+                ON CONFLICT (instrument_key) DO UPDATE SET is_active = TRUE
+                "#,
+            )
+            .bind(id.0 as i32)
+            .bind(&key)
+            .bind(&sym)
+            .bind(Decimal::from(strike))
+            .bind(opt_type)
+            .execute(pool)
+            .await?;
+
+            let db_id: i32 = sqlx::query_scalar("SELECT symbol_id FROM instruments WHERE instrument_key = $1")
+                .bind(&key)
+                .fetch_one(pool)
+                .await?;
+            interner.register(&key, SymbolId(db_id as u32));
+            count += 1;
+        }
+    }
+
+    Ok(count)
 }
 
 /// Bulk upsert 1-minute candles into TimescaleDB `candles_1m` using UNNEST.
