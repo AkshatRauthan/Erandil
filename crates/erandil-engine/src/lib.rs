@@ -26,4 +26,8 @@ impl MatchingEngine {
     pub fn latest_quote(&self, symbol_id: SymbolId) -> Option<MarketTick> {
         self.quotes.get(&symbol_id).map(|v| v.clone())
     }
+
+    pub fn all_quotes(&self) -> Vec<MarketTick> {
+        self.quotes.iter().map(|r| r.value().clone()).collect()
+    }
 }

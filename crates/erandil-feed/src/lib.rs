@@ -1,3 +1,5 @@
+pub mod binance;
+
 use async_trait::async_trait;
 use erandil_domain::MarketTick;
 use tokio::sync::broadcast;
@@ -6,6 +8,8 @@ use tokio::sync::broadcast;
 pub enum FeedError {
     #[error("websocket error: {0}")]
     WebSocket(String),
+    #[error("http error: {0}")]
+    Http(String),
     #[error("parse error: {0}")]
     Parse(String),
 }

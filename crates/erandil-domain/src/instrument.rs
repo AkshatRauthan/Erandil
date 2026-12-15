@@ -98,4 +98,11 @@ impl SymbolInterner {
     pub fn resolve(&self, id: SymbolId) -> Option<String> {
         self.id_to_key.get(&id).map(|v| v.clone())
     }
+
+    pub fn list_all(&self) -> Vec<(SymbolId, String)> {
+        self.id_to_key
+            .iter()
+            .map(|r| (*r.key(), r.value().clone()))
+            .collect()
+    }
 }
