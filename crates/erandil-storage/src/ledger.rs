@@ -1187,3 +1187,20 @@ pub async fn mark_gtt_triggered(
     .await?;
     Ok(())
 }
+
+pub async fn list_positions_with_instruments(
+    pool: &PgPool,
+    account_id: Uuid,
+) -> anyhow::Result<Vec<(Position, Instrument)>> {
+    let positions = list_positions(pool, Some(account_id)).await?;
+    let mut out = Vec::with_capacity(positions.len());
+    for pos in positions {
+        if pos.net_qty == Decimal::ZERO {
+            continue;
+        }
+        if let Some(inst) = get_instrument(pool, pos.symbol_id).await? {
+            out.push((pos, inst));
+        }
+    }
+    Ok(out)
+}

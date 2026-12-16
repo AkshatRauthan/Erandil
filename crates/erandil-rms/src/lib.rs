@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use erandil_domain::{
-    AssetClass, Instrument, MarketTick, OrderType, PlaceOrderRequest, Position, ProductType, Side,
-    TimeInForce,
+    AssetClass, Exchange, Instrument, MarketTick, OrderType, PlaceOrderRequest, Position,
+    ProductType, Side, TimeInForce,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -40,6 +40,207 @@ pub enum RmsError {
 
 pub fn compute_fee(notional: Decimal, fee_bps: Decimal) -> Decimal {
     (notional * fee_bps / dec!(10000)).round_dp(8)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeeBreakdown {
+    pub brokerage: Decimal,
+    pub exchange_fee: Decimal,
+    pub taxes: Decimal,
+}
+
+impl FeeBreakdown {
+    pub fn total(&self) -> Decimal {
+        self.brokerage + self.exchange_fee + self.taxes
+    }
+}
+
+/// Segment-specific brokerage + exchange fee + statutory taxes (Indian NSE/BSE/NFO & Global).
+pub fn compute_segment_fees(
+    exchange: Exchange,
+    asset_class: AssetClass,
+    product_type: ProductType,
+    side: Side,
+    notional: Decimal,
+) -> FeeBreakdown {
+    if notional <= Decimal::ZERO {
+        return FeeBreakdown {
+            brokerage: Decimal::ZERO,
+            exchange_fee: Decimal::ZERO,
+            taxes: Decimal::ZERO,
+        };
+    }
+
+    match exchange {
+        Exchange::Nse | Exchange::Bse | Exchange::Nfo => {
+            let brokerage = match (asset_class, product_type) {
+                (AssetClass::Equity, ProductType::Cnc) => Decimal::ZERO,
+                (AssetClass::Option, _) => dec!(20),
+                _ => (notional * dec!(0.0003)).min(dec!(20)).round_dp(8),
+            };
+            let exchange_fee = match asset_class {
+                AssetClass::Equity => (notional * dec!(0.0000297)).round_dp(8),
+                AssetClass::Future => (notional * dec!(0.0000173)).round_dp(8),
+                AssetClass::Option => (notional * dec!(0.0003503)).round_dp(8),
+                AssetClass::Crypto => Decimal::ZERO,
+            };
+            let sebi = (notional * dec!(0.000001)).round_dp(8);
+            let stt = match (asset_class, product_type, side) {
+                (AssetClass::Equity, ProductType::Cnc, _) => (notional * dec!(0.001)).round_dp(8),
+                (AssetClass::Equity, _, Side::Sell) => (notional * dec!(0.00025)).round_dp(8),
+                (AssetClass::Future, _, Side::Sell) => (notional * dec!(0.0002)).round_dp(8),
+                (AssetClass::Option, _, Side::Sell) => (notional * dec!(0.001)).round_dp(8),
+                _ => Decimal::ZERO,
+            };
+            let stamp = match (asset_class, product_type, side) {
+                (AssetClass::Equity, ProductType::Cnc, Side::Buy) => {
+                    (notional * dec!(0.00015)).round_dp(8)
+                }
+                (AssetClass::Equity, _, Side::Buy) => (notional * dec!(0.00003)).round_dp(8),
+                (AssetClass::Future, _, Side::Buy) => (notional * dec!(0.00002)).round_dp(8),
+                (AssetClass::Option, _, Side::Buy) => (notional * dec!(0.00003)).round_dp(8),
+                _ => Decimal::ZERO,
+            };
+            let gst = ((brokerage + exchange_fee + sebi) * dec!(0.18)).round_dp(8);
+            FeeBreakdown {
+                brokerage,
+                exchange_fee,
+                taxes: (stt + stamp + sebi + gst).round_dp(8),
+            }
+        }
+        Exchange::Binance => {
+            let bps = if product_type == ProductType::Perp {
+                dec!(5)
+            } else {
+                DEFAULT_FEE_BPS
+            };
+            FeeBreakdown {
+                brokerage: compute_fee(notional, bps),
+                exchange_fee: Decimal::ZERO,
+                taxes: Decimal::ZERO,
+            }
+        }
+        Exchange::Nasdaq | Exchange::Nyse => {
+            let sec_fee = if side == Side::Sell {
+                (notional * dec!(0.0000278)).round_dp(8)
+            } else {
+                Decimal::ZERO
+            };
+            FeeBreakdown {
+                brokerage: Decimal::ZERO,
+                exchange_fee: Decimal::ZERO,
+                taxes: sec_fee,
+            }
+        }
+    }
+}
+
+/// Compute Option writer margin with hedged spread relief if a protective long exists on the same expiry & option_type.
+pub fn compute_hedged_option_margin(
+    req: &PlaceOrderRequest,
+    instrument: &Instrument,
+    tick: &MarketTick,
+    open_option_positions: &[(Position, Instrument)],
+) -> (Decimal, bool) {
+    let short_strike = instrument.strike.unwrap_or(tick.bid);
+    let premium_per_unit = req.limit_price.unwrap_or(tick.bid);
+
+    // Look for protective long on same exchange, expiry, and option_type
+    let mut best_hedge_qty = Decimal::ZERO;
+    let mut best_spread_width = Decimal::ZERO;
+
+    for (pos, pos_inst) in open_option_positions {
+        if pos.net_qty <= Decimal::ZERO {
+            continue;
+        }
+        if pos_inst.asset_class != AssetClass::Option
+            || pos_inst.expiry != instrument.expiry
+            || pos_inst.option_type != instrument.option_type
+        {
+            continue;
+        }
+        let long_strike = pos_inst.strike.unwrap_or(short_strike);
+        let spread_width = (short_strike - long_strike).abs();
+        let cover = req.qty.min(pos.net_qty);
+        if cover > best_hedge_qty {
+            best_hedge_qty = cover;
+            best_spread_width = spread_width;
+        }
+    }
+
+    let unhedged_qty = (req.qty - best_hedge_qty).max(Decimal::ZERO);
+    let hedged_margin = if best_hedge_qty > Decimal::ZERO {
+        let max_loss = (best_spread_width * best_hedge_qty).round_dp(8);
+        let net_premium = (premium_per_unit * best_hedge_qty).round_dp(8);
+        // Defined risk spread blocks max(max_loss - credit, 0) + min buffer (or max_loss)
+        max_loss.max(net_premium)
+    } else {
+        Decimal::ZERO
+    };
+
+    let unhedged_margin = if unhedged_qty > Decimal::ZERO {
+        let notional = (unhedged_qty * short_strike).round_dp(8);
+        let prem = (unhedged_qty * tick.bid).round_dp(8);
+        (notional * dec!(0.15)).round_dp(8) + prem
+    } else {
+        Decimal::ZERO
+    };
+
+    let est_fee = compute_segment_fees(
+        instrument.exchange,
+        instrument.asset_class,
+        req.product_type,
+        req.side,
+        (req.qty * premium_per_unit).round_dp(8),
+    )
+    .total();
+
+    (
+        (hedged_margin + unhedged_margin + est_fee).round_dp(8),
+        best_hedge_qty > Decimal::ZERO,
+    )
+}
+
+/// Pre-trade check with optional hedged option spread margin relief.
+pub fn pre_trade_check_with_hedges(
+    req: &PlaceOrderRequest,
+    instrument: &Instrument,
+    latest_tick: Option<&MarketTick>,
+    available_cash: Decimal,
+    current_position_qty: Decimal,
+    open_option_positions: &[(Position, Instrument)],
+    now: DateTime<Utc>,
+) -> Result<(Decimal, bool), RmsError> {
+    if instrument.asset_class == AssetClass::Option && req.side == Side::Sell && !req.reduce_only {
+        // Run validation with generous cash, then apply exact hedged margin check
+        let _ = pre_trade_check(
+            req,
+            instrument,
+            latest_tick,
+            Decimal::from(1_000_000_000i64),
+            current_position_qty,
+            now,
+        )?;
+        let tick = latest_tick.ok_or(RmsError::NoQuoteAvailable)?;
+        let (required, hedged) =
+            compute_hedged_option_margin(req, instrument, tick, open_option_positions);
+        if available_cash < required {
+            return Err(RmsError::InsufficientMargin {
+                required,
+                available: available_cash,
+            });
+        }
+        return Ok((required, hedged));
+    }
+    let req_margin = pre_trade_check(
+        req,
+        instrument,
+        latest_tick,
+        available_cash,
+        current_position_qty,
+        now,
+    )?;
+    Ok((req_margin, false))
 }
 
 pub fn validate_lot_size(qty: Decimal, lot_size: Decimal) -> Result<(), RmsError> {
@@ -458,5 +659,72 @@ mod tests {
         };
         let res = pre_trade_check(&req, &sample_instrument(), Some(&tick), dec!(100000), dec!(2), now);
         assert!(matches!(res, Err(RmsError::ReduceOnlyViolation { .. })));
+    }
+
+    #[test]
+    fn indian_cnc_vs_mis_fees_and_bull_call_spread_margin_relief() {
+        let cnc_buy = compute_segment_fees(
+            Exchange::Nse,
+            AssetClass::Equity,
+            ProductType::Cnc,
+            Side::Buy,
+            dec!(100000),
+        );
+        assert_eq!(cnc_buy.brokerage, Decimal::ZERO);
+        assert!(cnc_buy.taxes > Decimal::ZERO);
+
+        let now = Utc::now();
+        let long_call = Instrument {
+            symbol_id: SymbolId(10),
+            instrument_key: "NFO:NIFTY_24000CE".to_string(),
+            exchange: Exchange::Nfo,
+            symbol: "NIFTY24000CE".to_string(),
+            asset_class: AssetClass::Option,
+            lot_size: dec!(25),
+            tick_size: dec!(0.05),
+            expiry: None,
+            strike: Some(dec!(24000)),
+            option_type: Some(erandil_domain::OptionType::Ce),
+        };
+        let mut short_call = long_call.clone();
+        short_call.symbol_id = SymbolId(11);
+        short_call.strike = Some(dec!(24200));
+
+        let tick = sample_tick(now);
+        let req = PlaceOrderRequest {
+            account_id: Uuid::new_v4(),
+            symbol_id: SymbolId(11),
+            idempotency_key: Uuid::new_v4(),
+            side: Side::Sell,
+            order_type: OrderType::Limit,
+            product_type: ProductType::Nrml,
+            qty: dec!(25),
+            limit_price: Some(dec!(120)),
+            trigger_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
+        };
+
+        let (naked, is_hedged_naked) = compute_hedged_option_margin(&req, &short_call, &tick, &[]);
+        assert!(!is_hedged_naked);
+
+        let long_pos = Position {
+            account_id: req.account_id,
+            symbol_id: SymbolId(10),
+            product_type: ProductType::Nrml,
+            net_qty: dec!(25),
+            avg_entry_price: dec!(200),
+            realized_pnl: Decimal::ZERO,
+            blocked_margin: Decimal::ZERO,
+            updated_at: now,
+        };
+        let (hedged, is_hedged) =
+            compute_hedged_option_margin(&req, &short_call, &tick, &[(long_pos, long_call)]);
+        assert!(is_hedged);
+        assert!(hedged < naked / dec!(5), "hedged={hedged} should be << naked={naked}");
     }
 }

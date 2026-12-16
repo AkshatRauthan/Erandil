@@ -1,10 +1,10 @@
 use chrono::Utc;
 use dashmap::DashMap;
 use erandil_domain::{
-    Fill, MarketTick, Order, OrderBookSnapshot, OrderStatus, OrderType, Side, SymbolId,
-    TimeInForce,
+    AssetClass, Exchange, Fill, MarketTick, Order, OrderBookSnapshot, OrderStatus, OrderType, Side,
+    SymbolId, TimeInForce,
 };
-use erandil_rms::{DEFAULT_FEE_BPS, compute_fee};
+use erandil_rms::compute_segment_fees;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -32,6 +32,11 @@ pub enum ExecutionOutcome {
 }
 
 enum ShardCmd {
+    RegisterInstrument {
+        symbol_id: SymbolId,
+        exchange: Exchange,
+        asset_class: AssetClass,
+    },
     Tick(MarketTick),
     Depth(OrderBookSnapshot),
     SubmitOrder {
@@ -55,6 +60,7 @@ enum ShardCmd {
 
 #[derive(Default)]
 struct SymbolBook {
+    meta: Option<(Exchange, AssetClass)>,
     latest_tick: Option<MarketTick>,
     latest_depth: Option<OrderBookSnapshot>,
     resting_buys: BTreeMap<Decimal, VecDeque<Order>>,
@@ -103,6 +109,21 @@ impl MatchingEngine {
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<EngineEvent> {
         self.events_tx.subscribe()
+    }
+
+    pub fn register_instrument(
+        &self,
+        symbol_id: SymbolId,
+        exchange: Exchange,
+        asset_class: AssetClass,
+    ) {
+        let _ = self
+            .shard_for(symbol_id)
+            .try_send(ShardCmd::RegisterInstrument {
+                symbol_id,
+                exchange,
+                asset_class,
+            });
     }
 
     pub fn on_tick(&self, tick: MarketTick) {
@@ -182,6 +203,14 @@ async fn run_shard(
             .set(rx.len() as f64);
 
         match cmd {
+            ShardCmd::RegisterInstrument {
+                symbol_id,
+                exchange,
+                asset_class,
+            } => {
+                let book = books.entry(symbol_id).or_default();
+                book.meta = Some((exchange, asset_class));
+            }
             ShardCmd::Tick(tick) => {
                 let start = Instant::now();
                 let book = books.entry(tick.symbol_id).or_default();
@@ -284,10 +313,12 @@ fn build_partial_fill(
     fill_qty: Decimal,
     exec_price: Decimal,
     final_status: OrderStatus,
+    meta: Option<(Exchange, AssetClass)>,
 ) -> (Order, Fill) {
     let now = Utc::now();
     let notional = (fill_qty * exec_price).round_dp(8);
-    let fee = compute_fee(notional, DEFAULT_FEE_BPS);
+    let (exchange, asset_class) = meta.unwrap_or((Exchange::Binance, AssetClass::Crypto));
+    let fees = compute_segment_fees(exchange, asset_class, order.product_type, order.side, notional);
 
     let prev_filled = order.filled_qty;
     let prev_notional = prev_filled * order.avg_fill_price.unwrap_or(Decimal::ZERO);
@@ -311,18 +342,22 @@ fn build_partial_fill(
         side: order.side,
         qty: fill_qty,
         price: exec_price,
-        brokerage: fee,
-        exchange_fee: Decimal::ZERO,
-        taxes: Decimal::ZERO,
+        brokerage: fees.brokerage,
+        exchange_fee: fees.exchange_fee,
+        taxes: fees.taxes,
         executed_at: now,
     };
 
     (order, fill)
 }
 
-fn build_fill(order: Order, exec_price: Decimal) -> (Order, Fill) {
+fn build_fill(
+    order: Order,
+    exec_price: Decimal,
+    meta: Option<(Exchange, AssetClass)>,
+) -> (Order, Fill) {
     let remaining = order.qty - order.filled_qty;
-    build_partial_fill(order, remaining, exec_price, OrderStatus::Filled)
+    build_partial_fill(order, remaining, exec_price, OrderStatus::Filled, meta)
 }
 
 /// Walk L2 depth (if present) or fall back to L1 tick to compute `(fillable_qty, vwap_price)`.
@@ -419,13 +454,13 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
             }
             if fillable < remaining {
                 let (partial_order, fill) =
-                    build_partial_fill(order, fillable, price, OrderStatus::PartiallyFilled);
+                    build_partial_fill(order, fillable, price, OrderStatus::PartiallyFilled, book.meta);
                 return ExecutionOutcome::PartiallyFilled {
                     order: partial_order,
                     fill,
                 };
             }
-            let (filled_order, fill) = build_fill(order, price);
+            let (filled_order, fill) = build_fill(order, price, book.meta);
             ExecutionOutcome::Filled {
                 order: filled_order,
                 fill,
@@ -451,7 +486,7 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
             if fillable > Decimal::ZERO {
                 if fillable < remaining {
                     let (partial_order, fill) =
-                        build_partial_fill(order, fillable, price, OrderStatus::PartiallyFilled);
+                        build_partial_fill(order, fillable, price, OrderStatus::PartiallyFilled, book.meta);
                     if partial_order.time_in_force != TimeInForce::Ioc {
                         let map = match partial_order.side {
                             Side::Buy => &mut book.resting_buys,
@@ -466,7 +501,7 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
                         fill,
                     };
                 }
-                let (filled_order, fill) = build_fill(order, price);
+                let (filled_order, fill) = build_fill(order, price, book.meta);
                 ExecutionOutcome::Filled {
                     order: filled_order,
                     fill,
@@ -494,7 +529,7 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
                     if fillable <= Decimal::ZERO {
                         return reject_order(order, "no liquidity available for triggered SL-M");
                     }
-                    let (filled_order, fill) = build_fill(order, price);
+                    let (filled_order, fill) = build_fill(order, price, book.meta);
                     ExecutionOutcome::Filled {
                         order: filled_order,
                         fill,
@@ -537,7 +572,7 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
                 if fillable <= Decimal::ZERO {
                     return reject_order(order, "no liquidity available for triggered TRAILING_SL");
                 }
-                let (filled_order, fill) = build_fill(order, price);
+                let (filled_order, fill) = build_fill(order, price, book.meta);
                 ExecutionOutcome::Filled {
                     order: filled_order,
                     fill,
@@ -601,7 +636,7 @@ fn process_triggers_and_resting(
     for mut ord in triggered_orders {
         if ord.order_type == OrderType::SlM {
             let price = compute_exec_price(ord.side, ord.qty, tick);
-            let (filled, fill) = build_fill(ord, price);
+            let (filled, fill) = build_fill(ord, price, book.meta);
             let _ = events_tx.send(EngineEvent::OrderFilled {
                 order: filled,
                 fill,
@@ -623,7 +658,7 @@ fn process_triggers_and_resting(
     for k in buy_limit_keys {
         if let Some(q) = book.resting_buys.remove(&k) {
             for ord in q {
-                let (filled, fill) = build_fill(ord, tick.ask);
+                let (filled, fill) = build_fill(ord, tick.ask, book.meta);
                 let _ = events_tx.send(EngineEvent::OrderFilled {
                     order: filled,
                     fill,
@@ -641,7 +676,7 @@ fn process_triggers_and_resting(
     for k in sell_limit_keys {
         if let Some(q) = book.resting_sells.remove(&k) {
             for ord in q {
-                let (filled, fill) = build_fill(ord, tick.bid);
+                let (filled, fill) = build_fill(ord, tick.bid, book.meta);
                 let _ = events_tx.send(EngineEvent::OrderFilled {
                     order: filled,
                     fill,
@@ -677,7 +712,7 @@ fn process_triggers_and_resting(
             };
             if triggered {
                 let price = compute_exec_price(ord.side, ord.qty - ord.filled_qty, tick);
-                let (filled, fill) = build_fill(ord, price);
+                let (filled, fill) = build_fill(ord, price, book.meta);
                 let _ = events_tx.send(EngineEvent::OrderFilled {
                     order: filled,
                     fill,

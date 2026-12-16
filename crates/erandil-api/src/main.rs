@@ -26,7 +26,7 @@ use erandil_feed::{
     us::{AlpacaConfig, AlpacaFeed, SimulatedUsFeed, fetch_alpaca_1m_bars},
     yahoo::{fetch_yahoo_1m_candles, run_yahoo_poller, to_yahoo_symbol},
 };
-use erandil_rms::{RmsError, pre_trade_check};
+use erandil_rms::{RmsError, pre_trade_check, pre_trade_check_with_hedges};
 use erandil_storage::{
     AuthTokens, CandleAggregator, SearchInstrumentRow, TotpSetupResponse, UserProfile,
     audit_account_invariant, bulk_upsert_catalog, cache_quote_redis, cancel_all_orders_db,
@@ -34,11 +34,12 @@ use erandil_storage::{
     create_email_otp, create_gtt_rule, disable_totp, enable_totp, ensure_demo_account,
     find_order_by_idempotency, get_account, get_gtt_rule, get_instrument, get_order,
     get_position_qty, get_user_by_id, list_accounts, list_accounts_for_user, list_active_gtt_rules,
-    list_fills, list_gtt_rules, list_ledger, list_orders, list_positions, login_user,
-    mark_gtt_triggered, modify_order_db, query_candles, register_user, reserve_order_margin,
-    reset_account, revoke_refresh_token, rotate_refresh_token, search_instruments,
-    seed_crypto_instruments, seed_indian_instruments, seed_us_and_perp_instruments, settle_fill,
-    setup_totp, sync_interner_from_db, upsert_candles_1m, verify_email_otp, verify_jwt,
+    list_fills, list_gtt_rules, list_ledger, list_orders, list_positions,
+    list_positions_with_instruments, login_user, mark_gtt_triggered, modify_order_db,
+    query_candles, register_user, reserve_order_margin, reset_account, revoke_refresh_token,
+    rotate_refresh_token, search_instruments, seed_crypto_instruments, seed_indian_instruments,
+    seed_us_and_perp_instruments, settle_fill, setup_totp, sync_interner_from_db,
+    upsert_candles_1m, verify_email_otp, verify_jwt,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -136,6 +137,39 @@ struct AccountFilter {
 struct ExitPositionsBody {
     account_id: Uuid,
     symbol_id: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ReversePositionBody {
+    account_id: Uuid,
+    symbol_id: u32,
+    #[serde(default = "default_product")]
+    product_type: ProductType,
+}
+
+#[derive(Deserialize, Clone)]
+struct BasketLegBody {
+    pub symbol_id: u32,
+    pub side: Side,
+    pub order_type: OrderType,
+    #[serde(default = "default_product")]
+    pub product_type: ProductType,
+    pub qty: Decimal,
+    pub limit_price: Option<Decimal>,
+    pub trigger_price: Option<Decimal>,
+}
+
+#[derive(Deserialize)]
+struct BasketOrderBody {
+    pub account_id: Uuid,
+    pub legs: Vec<BasketLegBody>,
+}
+
+#[derive(Serialize)]
+struct BasketOrderResponse {
+    pub account_id: Uuid,
+    pub executed_legs: Vec<Order>,
+    pub hedge_margin_relief_applied: bool,
 }
 
 #[derive(Deserialize)]
@@ -962,13 +996,18 @@ async fn place_order(
     } else {
         &state.engine
     };
+    target_engine.register_instrument(symbol_id, instrument.exchange, instrument.asset_class);
     let latest_tick = target_engine.latest_quote(symbol_id);
-    let reserved_margin = pre_trade_check(
+    let open_positions = list_positions_with_instruments(&state.pool, body.account_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let (reserved_margin, _) = pre_trade_check_with_hedges(
         &req,
         &instrument,
         latest_tick.as_ref(),
         account.available_cash,
         pos_qty,
+        &open_positions,
         Utc::now(),
     )
     .map_err(|e| match e {
@@ -1452,6 +1491,271 @@ async fn exit_positions(
     }
 
     Ok(Json(exit_orders))
+}
+
+async fn reverse_position(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ReversePositionBody>,
+) -> Result<Json<Order>, (StatusCode, String)> {
+    let account = authorize_account_access(&state, &headers, body.account_id).await?;
+    let symbol_id = SymbolId(body.symbol_id);
+    let pos_qty = get_position_qty(&state.pool, body.account_id, symbol_id, body.product_type)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if pos_qty == Decimal::ZERO {
+        return Err((
+            StatusCode::CONFLICT,
+            "no open position to reverse for symbol".to_string(),
+        ));
+    }
+
+    let side = if pos_qty > Decimal::ZERO {
+        Side::Sell
+    } else {
+        Side::Buy
+    };
+    let reverse_qty = pos_qty.abs() * Decimal::from(2);
+    let instrument = get_instrument(&state.pool, symbol_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "instrument not found".to_string()))?;
+
+    let target_engine = if account.mode == "REPLAY_SANDBOX" {
+        &state.replay_engine
+    } else {
+        &state.engine
+    };
+    target_engine.register_instrument(symbol_id, instrument.exchange, instrument.asset_class);
+    let latest_tick = target_engine.latest_quote(symbol_id);
+    let idempotency_key = Uuid::new_v4();
+    let req = PlaceOrderRequest {
+        account_id: body.account_id,
+        symbol_id,
+        idempotency_key,
+        side,
+        order_type: OrderType::Market,
+        product_type: body.product_type,
+        qty: reverse_qty,
+        limit_price: None,
+        trigger_price: None,
+        time_in_force: TimeInForce::Day,
+        post_only: false,
+        reduce_only: false,
+        trail_offset: None,
+        trail_is_percent: false,
+        disclosed_qty: None,
+    };
+
+    let reserved = pre_trade_check(
+        &req,
+        &instrument,
+        latest_tick.as_ref(),
+        account.available_cash,
+        pos_qty,
+        Utc::now(),
+    )
+    .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+
+    let now = Utc::now();
+    let order = Order {
+        id: Uuid::new_v4(),
+        account_id: body.account_id,
+        symbol_id,
+        idempotency_key,
+        side,
+        order_type: OrderType::Market,
+        product_type: body.product_type,
+        qty: reverse_qty,
+        filled_qty: Decimal::ZERO,
+        limit_price: None,
+        trigger_price: None,
+        avg_fill_price: None,
+        time_in_force: TimeInForce::Day,
+        post_only: false,
+        reduce_only: false,
+        trail_offset: None,
+        trail_is_percent: false,
+        high_water_mark: None,
+        disclosed_qty: None,
+        parent_order_id: None,
+        oco_group_id: None,
+        leg_role: Some("POSITION_REVERSE".to_string()),
+        status: OrderStatus::Open,
+        reject_reason: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    reserve_order_margin(&state.pool, &order, reserved)
+        .await
+        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+
+    match target_engine
+        .submit_order(order.clone())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+    {
+        ExecutionOutcome::Filled { order: filled, fill }
+        | ExecutionOutcome::PartiallyFilled { order: filled, fill } => {
+            settle_fill(&state.pool, &filled, &fill)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            metrics::counter!("erandil_fills_executed_total").increment(1);
+            Ok(Json(filled))
+        }
+        ExecutionOutcome::Opened { order: opened } => Ok(Json(opened)),
+        ExecutionOutcome::Rejected { reason, .. } => {
+            let _ = cancel_order_db(&state.pool, order.id).await;
+            Err((StatusCode::UNPROCESSABLE_ENTITY, reason))
+        }
+    }
+}
+
+async fn execute_basket_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BasketOrderBody>,
+) -> Result<(StatusCode, Json<BasketOrderResponse>), (StatusCode, String)> {
+    let account = authorize_account_access(&state, &headers, body.account_id).await?;
+    if body.legs.is_empty() || body.legs.len() > 20 {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "basket must contain between 1 and 20 legs".to_string(),
+        ));
+    }
+
+    // Sort BUY legs first so protective hedges fill and enter positions before SELL legs check margin!
+    let mut legs = body.legs.clone();
+    legs.sort_by_key(|l| match l.side {
+        Side::Buy => 0u8,
+        Side::Sell => 1u8,
+    });
+
+    let target_engine = if account.mode == "REPLAY_SANDBOX" {
+        &state.replay_engine
+    } else {
+        &state.engine
+    };
+
+    let mut executed_legs = Vec::with_capacity(legs.len());
+    let mut hedge_margin_relief_applied = false;
+
+    for (idx, leg) in legs.into_iter().enumerate() {
+        let symbol_id = SymbolId(leg.symbol_id);
+        let instrument = get_instrument(&state.pool, symbol_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((StatusCode::NOT_FOUND, format!("instrument {} not found", leg.symbol_id)))?;
+        target_engine.register_instrument(symbol_id, instrument.exchange, instrument.asset_class);
+
+        let cur_account = get_account(&state.pool, body.account_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((StatusCode::NOT_FOUND, "account not found".to_string()))?;
+        let pos_qty = get_position_qty(&state.pool, body.account_id, symbol_id, leg.product_type)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let open_positions = list_positions_with_instruments(&state.pool, body.account_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        let idempotency_key = Uuid::new_v4();
+        let req = PlaceOrderRequest {
+            account_id: body.account_id,
+            symbol_id,
+            idempotency_key,
+            side: leg.side,
+            order_type: leg.order_type,
+            product_type: leg.product_type,
+            qty: leg.qty,
+            limit_price: leg.limit_price,
+            trigger_price: leg.trigger_price,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
+        };
+
+        let latest_tick = target_engine.latest_quote(symbol_id);
+        let (reserved, hedged) = pre_trade_check_with_hedges(
+            &req,
+            &instrument,
+            latest_tick.as_ref(),
+            cur_account.available_cash,
+            pos_qty,
+            &open_positions,
+            Utc::now(),
+        )
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+        hedge_margin_relief_applied |= hedged;
+
+        let now = Utc::now();
+        let order = Order {
+            id: Uuid::new_v4(),
+            account_id: body.account_id,
+            symbol_id,
+            idempotency_key,
+            side: leg.side,
+            order_type: leg.order_type,
+            product_type: leg.product_type,
+            qty: leg.qty,
+            filled_qty: Decimal::ZERO,
+            limit_price: leg.limit_price,
+            trigger_price: leg.trigger_price,
+            avg_fill_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            high_water_mark: None,
+            disclosed_qty: None,
+            parent_order_id: None,
+            oco_group_id: None,
+            leg_role: Some(format!("BASKET_LEG_{}", idx + 1)),
+            status: OrderStatus::Open,
+            reject_reason: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        reserve_order_margin(&state.pool, &order, reserved)
+            .await
+            .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+
+        match target_engine
+            .submit_order(order.clone())
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        {
+            ExecutionOutcome::Filled { order: filled, fill }
+            | ExecutionOutcome::PartiallyFilled { order: filled, fill } => {
+                settle_fill(&state.pool, &filled, &fill)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                metrics::counter!("erandil_fills_executed_total").increment(1);
+                executed_legs.push(filled);
+            }
+            ExecutionOutcome::Opened { order: opened } => executed_legs.push(opened),
+            ExecutionOutcome::Rejected { reason, .. } => {
+                let _ = cancel_order_db(&state.pool, order.id).await;
+                return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
+            }
+        }
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(BasketOrderResponse {
+            account_id: body.account_id,
+            executed_legs,
+            hedge_margin_relief_applied,
+        }),
+    ))
 }
 
 async fn spawn_bracket_or_cover_legs(
@@ -2345,12 +2649,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/replay/sessions", post(start_replay).get(list_replays))
         .route("/api/v1/replay/sessions/{id}", patch(control_replay))
         .route("/api/v1/orders", post(place_order).get(get_orders).delete(cancel_all_orders))
+        .route("/api/v1/orders/basket", post(execute_basket_order))
         .route("/api/v1/orders/{id}", patch(modify_order).delete(cancel_order))
         .route("/api/v1/gtt", post(create_gtt_handler).get(list_gtt_handler))
         .route("/api/v1/gtt/{id}", axum::routing::delete(cancel_gtt_handler))
         .route("/api/v1/fills", get(get_fills))
         .route("/api/v1/positions", get(get_positions))
         .route("/api/v1/positions/exit", post(exit_positions))
+        .route("/api/v1/positions/reverse", post(reverse_position))
         .route("/api/v1/ledger/{account_id}", get(get_ledger))
         .route("/ws/stream", get(ws_stream))
         .layer(CorsLayer::permissive())
