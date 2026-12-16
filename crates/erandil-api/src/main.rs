@@ -21,7 +21,7 @@ use erandil_feed::{
     binance::{BinanceFeed, fetch_recent_1m_klines},
     india::SimulatedNseFeed,
     replay::{ReplayController, ReplaySessionInfo},
-    us::SimulatedUsFeed,
+    us::{AlpacaConfig, AlpacaFeed, SimulatedUsFeed, fetch_alpaca_1m_bars},
 };
 use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
@@ -766,7 +766,7 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Stage 4: Live Binance USD-M Perpetuals WebSocket + Simulated US Equities
+    // Stage 4: Live Binance USD-M Perpetuals WebSocket + Live Alpaca IEX (or Simulated US fallback)
     {
         let perp_feed = BinanceFeed::new_futures(
             vec!["btcusdt".to_string(), "ethusdt".to_string()],
@@ -779,13 +779,47 @@ async fn main() -> anyhow::Result<()> {
             }
         });
 
-        let us_feed = SimulatedUsFeed::new(interner.clone());
-        let tx_us = tick_tx.clone();
-        tokio::spawn(async move {
-            if let Err(e) = us_feed.run(tx_us).await {
-                error!(error = %e, "SimulatedUsFeed exited");
-            }
-        });
+        if let Some(alpaca_cfg) = AlpacaConfig::from_env() {
+            info!("APCA_API_KEY_ID detected: enabling live Alpaca IEX feed + 1m bar backfill");
+            let pool_us = pool.clone();
+            let interner_us = interner.clone();
+            let cfg_bf = alpaca_cfg.clone();
+            tokio::spawn(async move {
+                match fetch_alpaca_1m_bars(&cfg_bf, &["AAPL", "NVDA", "SPY"], &interner_us, 200)
+                    .await
+                {
+                    Ok(candles) => {
+                        let count = candles.len();
+                        if let Err(e) = upsert_candles_1m(&pool_us, &candles).await {
+                            warn!(error = %e, "failed to store Alpaca 1m bars");
+                        } else {
+                            info!(count, "backfilled Alpaca IEX 1m bars into TimescaleDB");
+                        }
+                    }
+                    Err(e) => warn!(error = %e, "failed to fetch Alpaca 1m bars"),
+                }
+            });
+
+            let alpaca_feed = AlpacaFeed::new(
+                alpaca_cfg,
+                vec!["AAPL".to_string(), "NVDA".to_string(), "SPY".to_string()],
+                interner.clone(),
+            );
+            let tx_us = tick_tx.clone();
+            tokio::spawn(async move {
+                if let Err(e) = alpaca_feed.run(tx_us).await {
+                    error!(error = %e, "AlpacaFeed exited");
+                }
+            });
+        } else {
+            let us_feed = SimulatedUsFeed::new(interner.clone());
+            let tx_us = tick_tx.clone();
+            tokio::spawn(async move {
+                if let Err(e) = us_feed.run(tx_us).await {
+                    error!(error = %e, "SimulatedUsFeed exited");
+                }
+            });
+        }
     }
 
     // Hot-path tick dispatcher: Engine + CandleAggregator + Redis L1 cache
