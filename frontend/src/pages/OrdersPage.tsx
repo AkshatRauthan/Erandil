@@ -21,6 +21,7 @@ export function OrdersPage() {
   const currency = activeAccount?.currency ?? 'INR';
 
   const [tab, setTab] = useState<Tab>('orders');
+  const [search, setSearch] = useState('');
   const [segmentFilter, setSegmentFilter] = useState<'ALL' | MarketSegment>('ALL');
   const [gttRules, setGttRules] = useState<GttRule[]>([]);
   const [fills, setFills] = useState<Fill[]>([]);
@@ -33,34 +34,43 @@ export function OrdersPage() {
   const [gttTrigger, setGttTrigger] = useState('');
   const [gttQty, setGttQty] = useState('1');
 
+  const qLower = search.trim().toLowerCase();
+
   const filteredOrders = useMemo(
     () =>
       orders.filter((o) => {
-        if (segmentFilter === 'ALL') return true;
         const key = instrumentById[o.symbol_id]?.instrument_key ?? '';
-        return getInstrumentSegment(key) === segmentFilter;
+        if (segmentFilter !== 'ALL' && getInstrumentSegment(key) !== segmentFilter) return false;
+        if (qLower && !key.toLowerCase().includes(qLower) && !o.status.toLowerCase().includes(qLower)) {
+          return false;
+        }
+        return true;
       }),
-    [orders, segmentFilter, instrumentById]
+    [orders, segmentFilter, qLower, instrumentById]
   );
 
   const filteredGtt = useMemo(
     () =>
       gttRules.filter((g) => {
-        if (segmentFilter === 'ALL') return true;
         const key = instrumentById[g.symbol_id]?.instrument_key ?? '';
-        return getInstrumentSegment(key) === segmentFilter;
+        if (segmentFilter !== 'ALL' && getInstrumentSegment(key) !== segmentFilter) return false;
+        if (qLower && !key.toLowerCase().includes(qLower) && !g.status.toLowerCase().includes(qLower)) {
+          return false;
+        }
+        return true;
       }),
-    [gttRules, segmentFilter, instrumentById]
+    [gttRules, segmentFilter, qLower, instrumentById]
   );
 
   const filteredFills = useMemo(
     () =>
       fills.filter((f) => {
-        if (segmentFilter === 'ALL') return true;
         const key = instrumentById[f.symbol_id]?.instrument_key ?? '';
-        return getInstrumentSegment(key) === segmentFilter;
+        if (segmentFilter !== 'ALL' && getInstrumentSegment(key) !== segmentFilter) return false;
+        if (qLower && !key.toLowerCase().includes(qLower)) return false;
+        return true;
       }),
-    [fills, segmentFilter, instrumentById]
+    [fills, segmentFilter, qLower, instrumentById]
   );
 
   const handleCreateGtt = async (e: FormEvent) => {
@@ -182,7 +192,15 @@ export function OrdersPage() {
 
         <div className="flex items-center gap-2">
           {tab !== 'ledger' && (
-            <div className="flex items-center gap-1 rounded border border-[#1E2433] bg-[#0B0E14] p-0.5 text-[11px]">
+            <>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search symbol / status..."
+                className="w-44 rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 py-1 text-xs text-[#EAECEF] outline-none focus:border-[#3B82F6]"
+              />
+              <div className="flex items-center gap-1 rounded border border-[#1E2433] bg-[#0B0E14] p-0.5 text-[11px]">
               {(['ALL', 'EQUITY', 'FNO', 'CRYPTO'] as const).map((seg) => (
                 <button
                   key={seg}
@@ -197,7 +215,8 @@ export function OrdersPage() {
                   {seg === 'ALL' ? 'All' : MARKET_SEGMENT_LABELS[seg]}
                 </button>
               ))}
-            </div>
+              </div>
+            </>
           )}
 
           {tab === 'orders' && (
@@ -223,7 +242,7 @@ export function OrdersPage() {
             onChange={(e) => setGttSymbolId(Number(e.target.value))}
             className="rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1 text-xs"
           >
-            {instruments.map((i) => (
+            {instruments.slice(0, 150).map((i) => (
               <option key={i.symbol_id} value={i.symbol_id}>
                 {i.instrument_key}
               </option>

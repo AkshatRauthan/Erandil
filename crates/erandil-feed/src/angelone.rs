@@ -203,6 +203,8 @@ struct ScripEntry {
     symbol: String,
     name: String,
     exch_seg: String,
+    #[serde(default)]
+    instrumenttype: String,
 }
 
 /// Sync Angel One OpenAPIScripMaster into memory for NSE/NFO/BSE token resolution.
@@ -225,6 +227,8 @@ pub async fn sync_angelone_scrip_master() -> Result<usize, FeedError> {
 
     let map = scrip_map();
     let mut count = 0usize;
+    let mut best_nifty_fut: Option<(String, String)> = None;
+
     for e in entries {
         let ex_type = match e.exch_seg.as_str() {
             "NSE" => 1,
@@ -247,12 +251,44 @@ pub async fn sync_angelone_scrip_master() -> Result<usize, FeedError> {
             let alias = format!("NSE:{}", e.name.to_uppercase());
             map.entry(alias).or_insert(AngelTokenMeta {
                 exchange_type: ex_type,
-                exch_seg: e.exch_seg,
-                token: e.token,
+                exch_seg: e.exch_seg.clone(),
+                token: e.token.clone(),
             });
+        }
+        // Alias Erandil's NFO:NIFTY_FUT and NFO:NIFTY26DEC<strike><CE|PE> to Angel One's active Dec 2026 NFO tokens
+        if e.exch_seg == "NFO" && e.name.eq_ignore_ascii_case("NIFTY") {
+            let sym_up = e.symbol.to_uppercase();
+            if e.instrumenttype == "FUTIDX" && sym_up.contains("DEC26FUT") {
+                best_nifty_fut = Some((sym_up.clone(), e.token.clone()));
+            } else if e.instrumenttype == "OPTIDX"
+                && sym_up.starts_with("NIFTY29DEC26")
+                && let Some(rest) = sym_up.strip_prefix("NIFTY29DEC26")
+            {
+                let alias = format!("NFO:NIFTY26DEC{rest}");
+                map.insert(
+                    alias,
+                    AngelTokenMeta {
+                        exchange_type: 2,
+                        exch_seg: "NFO".to_string(),
+                        token: e.token.clone(),
+                    },
+                );
+            }
         }
         count += 1;
     }
+
+    if let Some((_sym, tok)) = best_nifty_fut {
+        map.insert(
+            "NFO:NIFTY_FUT".to_string(),
+            AngelTokenMeta {
+                exchange_type: 2,
+                exch_seg: "NFO".to_string(),
+                token: tok,
+            },
+        );
+    }
+
     info!(count, "synced Angel One SmartAPI ScripMaster tokens");
     Ok(count)
 }

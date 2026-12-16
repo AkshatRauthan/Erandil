@@ -65,6 +65,20 @@ interface MarketState {
 
 let reconnectTimer: number | null = null;
 
+function dedupeAccounts(rows: TradingAccount[], activeId: string | null): TradingAccount[] {
+  const byKey = new Map<string, TradingAccount>();
+  for (const acc of rows) {
+    const key = `${acc.mode}:${acc.currency}`;
+    const existing = byKey.get(key);
+    if (!existing || acc.id === activeId) {
+      byKey.set(key, acc);
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) =>
+    `${a.mode}:${a.currency}`.localeCompare(`${b.mode}:${b.currency}`)
+  );
+}
+
 export const useMarketStore = create<MarketState>((set, get) => ({
   instruments: [],
   instrumentById: {},
@@ -84,12 +98,14 @@ export const useMarketStore = create<MarketState>((set, get) => ({
 
   initMarketData: async () => {
     try {
-      const [instruments, metaRows, quotes, accounts] = await Promise.all([
+      const [instruments, metaRows, quotes, rawAccounts] = await Promise.all([
         api.listInstruments(),
         api.searchInstruments('', undefined, 500).catch(() => [] as SearchInstrumentRow[]),
         api.listQuotes(),
         api.getAccounts().catch(() => [] as TradingAccount[]),
       ]);
+
+      const accounts = dedupeAccounts(rawAccounts, get().activeAccountId);
 
       const instrumentById: Record<number, InstrumentItem> = {};
       for (const inst of instruments) {
@@ -139,11 +155,12 @@ export const useMarketStore = create<MarketState>((set, get) => ({
     const aid = get().activeAccountId;
     if (!aid) return;
     try {
-      const [accounts, orders, positions] = await Promise.all([
+      const [rawAccounts, orders, positions] = await Promise.all([
         api.getAccounts(),
         api.getOrders(aid),
         api.getPositions(aid),
       ]);
+      const accounts = dedupeAccounts(rawAccounts, aid);
       set({ accounts, orders, positions });
     } catch {
       // ignore if unauthenticated

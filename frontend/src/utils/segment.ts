@@ -13,9 +13,8 @@ export function getInstrumentSegment(instrumentKey: string): MarketSegment {
   if (upper.startsWith('BINANCE:')) return 'CRYPTO';
   if (
     upper.startsWith('NFO:') ||
-    upper.endsWith('FUT') ||
-    upper.endsWith('CE') ||
-    upper.endsWith('PE')
+    upper.endsWith('_FUT') ||
+    /\d(CE|PE)$/.test(upper)
   ) {
     return 'FNO';
   }

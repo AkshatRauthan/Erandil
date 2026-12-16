@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Activity, ArrowRight, KeyRound, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowRight, KeyRound, Mail, ShieldCheck } from 'lucide-react';
 import { api } from '../api/client';
+import { ErandilLogo } from '../components/ErandilLogo';
 import { useAuthStore } from '../stores/useAuthStore';
 
 type AuthMode = 'login' | 'register' | 'verify-otp';
@@ -73,9 +74,7 @@ export function AuthPage() {
       {/* Left Institutional Brand Panel */}
       <div className="auth-grid-bg hidden lg:flex lg:w-1/2 flex-col justify-between border-r border-[#1E2433] p-12">
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded bg-[#3B82F6]/15 text-[#3B82F6] ring-1 ring-[#3B82F6]/30">
-            <Activity className="h-5 w-5" />
-          </div>
+          <ErandilLogo className="h-9 w-9 shrink-0" />
           <div>
             <div className="text-lg font-bold tracking-wider">ERANDIL</div>
             <div className="text-xs text-[#848E9C]">Multi-Asset Paper & Replay Trading Engine</div>

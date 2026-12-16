@@ -25,7 +25,15 @@ export function ScreenerPage() {
 
   const runSearch = async () => {
     try {
-      const res = await api.searchInstruments(query, exchange, 100);
+      const effectiveEx =
+        exchange !== 'ALL'
+          ? exchange
+          : marketSegment === 'CRYPTO'
+            ? 'BINANCE'
+            : marketSegment === 'FNO'
+              ? 'NFO'
+              : undefined;
+      const res = await api.searchInstruments(query, effectiveEx, 200);
       setRows(res.filter((r) => getInstrumentSegment(r.instrument_key) === marketSegment));
     } catch {
       // ignore

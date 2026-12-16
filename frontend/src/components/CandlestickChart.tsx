@@ -248,12 +248,12 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
 
     const volumeSeries = chart.addHistogramSeries({
       priceFormat: { type: 'volume' },
-      priceScaleId: '',
+      priceScaleId: 'volume',
       priceLineVisible: false,
       lastValueVisible: false,
     });
     volumeSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.84, bottom: 0 },
+      scaleMargins: { top: 0.88, bottom: 0 },
     });
 
     // Indicator overlay series
@@ -388,7 +388,7 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
           barMapRef.current = byTime;
           requestAnimationFrame(() => {
             if (symbolIdRef.current !== reqSym || intervalRef.current !== reqIv) return;
-            syncAllSeries(merged);
+            syncAllSeriesRef.current(merged);
             chartRef.current?.timeScale().setVisibleLogicalRange({
               from: liveRange.from + addedCount,
               to: liveRange.to + addedCount,
@@ -478,6 +478,9 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     vwapRef.current?.applyOptions({ visible: indicators.vwap });
     if (indicators.vwap) vwapRef.current?.setData(computeVwap(bars));
   };
+
+  const syncAllSeriesRef = useRef(syncAllSeries);
+  syncAllSeriesRef.current = syncAllSeries;
 
   // Fetch historical candles on symbolId or interval change
   useEffect(() => {

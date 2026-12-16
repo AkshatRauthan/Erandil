@@ -1,8 +1,10 @@
+import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
-  Activity,
   BarChart3,
   CandlestickChart,
+  Check,
+  ChevronDown,
   History,
   Layers,
   ListOrdered,
@@ -11,6 +13,7 @@ import {
   Settings,
   X,
 } from 'lucide-react';
+import { ErandilLogo } from './ErandilLogo';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import { formatMoney, formatPrice } from '../utils/format';
@@ -19,6 +22,7 @@ import {
   MARKET_SEGMENT_LABELS,
   type MarketSegment,
 } from '../utils/segment';
+import { GlobalSearchModal } from './GlobalSearchModal';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Terminal', icon: CandlestickChart },
@@ -45,6 +49,38 @@ export function AppShell() {
     wsConnected,
   } = useMarketStore();
   const { toasts, dismiss } = useToastStore();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [segmentMenuOpen, setSegmentMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const segmentMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+      if (e.key === 'Escape') {
+        setAccountMenuOpen(false);
+        setSegmentMenuOpen(false);
+      }
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+      if (segmentMenuRef.current && !segmentMenuRef.current.contains(e.target as Node)) {
+        setSegmentMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onClickOutside);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onClickOutside);
+    };
+  }, []);
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
 
@@ -65,13 +101,8 @@ export function AppShell() {
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#1E2433] bg-[#12161F] px-3">
         <div className="flex min-w-0 flex-1 items-center gap-3 overflow-hidden">
           <div className="flex shrink-0 items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded bg-[#3B82F6]/15 text-[#3B82F6] ring-1 ring-[#3B82F6]/30">
-              <Activity className="h-4 w-4" />
-            </div>
+            <ErandilLogo className="h-7 w-7 shrink-0" />
             <span className="text-sm font-bold tracking-wider text-[#EAECEF]">ERANDIL</span>
-            <span className="rounded bg-[#171C28] px-1.5 py-0.5 text-[10px] font-medium text-[#848E9C] border border-[#1E2433]">
-              CORE
-            </span>
           </div>
 
           <div className="hidden xl:flex min-w-0 items-center gap-2 overflow-hidden border-l border-[#1E2433] pl-3">
@@ -105,32 +136,83 @@ export function AppShell() {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {/* Account Mode Switcher */}
+          {/* Global Symbol Search (Ctrl+K) */}
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            title="Global Symbol Search (Ctrl+K)"
+            className="flex items-center gap-1.5 rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 py-1 text-xs text-[#848E9C] hover:border-[#3B82F6]/50 hover:text-[#EAECEF] transition-colors"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Search</span>
+            <kbd className="hidden lg:inline rounded bg-[#171C28] px-1 text-[10px] text-[#848E9C]">
+              Ctrl+K
+            </kbd>
+          </button>
+
+          {/* Account Mode Dropdown */}
           {accounts.length > 0 && (
-            <div className="flex items-center gap-2 rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  activeAccount?.mode === 'REPLAY_SANDBOX' ? 'bg-[#F59E0B]' : 'bg-[#3B82F6]'
-                }`}
-              />
-              <select
-                value={activeAccount?.id ?? ''}
-                onChange={(e) => setActiveAccountId(e.target.value)}
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountMenuOpen((v) => !v);
+                  setSegmentMenuOpen(false);
+                }}
                 aria-label="Trading Account"
-                className="bg-transparent text-xs font-medium text-[#EAECEF] outline-none cursor-pointer"
+                className="flex h-7 items-center gap-2 rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 text-xs font-medium text-[#EAECEF] hover:border-[#2C354B] transition-colors"
               >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id} className="bg-[#12161F] text-[#EAECEF]">
-                    {acc.mode} • {acc.currency}
-                  </option>
-                ))}
-              </select>
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    activeAccount?.mode === 'REPLAY_SANDBOX' ? 'bg-[#F59E0B]' : 'bg-[#3B82F6]'
+                  }`}
+                />
+                <span className="whitespace-nowrap">
+                  {activeAccount?.mode} · {activeAccount?.currency}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#848E9C]" />
+              </button>
+
+              {accountMenuOpen && (
+                <div className="absolute right-0 top-9 z-50 w-56 overflow-hidden rounded-md border border-[#2C354B] bg-[#12161F] py-1 shadow-2xl">
+                  {accounts.map((acc) => {
+                    const selected = acc.id === activeAccount?.id;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveAccountId(acc.id);
+                          setAccountMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
+                          selected
+                            ? 'bg-[#171C28] text-[#EAECEF] font-semibold'
+                            : 'text-[#848E9C] hover:bg-[#171C28]/70 hover:text-[#EAECEF]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              acc.mode === 'REPLAY_SANDBOX' ? 'bg-[#F59E0B]' : 'bg-[#3B82F6]'
+                            }`}
+                          />
+                          <span>
+                            {acc.mode} · {acc.currency}
+                          </span>
+                        </span>
+                        {selected && <Check className="h-3.5 w-3.5 text-[#3B82F6]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
           {/* Available Cash */}
           {activeAccount && (
-            <div className="hidden md:flex items-center gap-2 rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 py-1 text-xs">
+            <div className="hidden md:flex h-7 items-center gap-2 rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 text-xs">
               <span className="text-[#848E9C]">Avail</span>
               <span className="mono font-semibold text-[#EAECEF]">
                 {formatMoney(activeAccount.available_cash, activeAccount.currency)}
@@ -139,25 +221,51 @@ export function AppShell() {
           )}
 
           {/* Market Segment Dropdown (Equity / Futures & Options / Crypto) */}
-          <div className="flex items-center gap-2 rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 py-1 text-xs">
-            <span
-              title={wsConnected ? 'Feed Connected' : 'Feed Offline'}
-              className={`h-2 w-2 rounded-full ${
-                wsConnected ? 'bg-[#089981] pulse-dot' : 'bg-[#F23645]'
-              }`}
-            />
-            <select
-              value={marketSegment}
-              onChange={(e) => setMarketSegment(e.target.value as MarketSegment)}
+          <div ref={segmentMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setSegmentMenuOpen((v) => !v);
+                setAccountMenuOpen(false);
+              }}
               aria-label="Market Segment"
-              className="bg-transparent font-semibold text-[#EAECEF] outline-none cursor-pointer"
+              className="flex h-7 items-center gap-2 rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 text-xs font-semibold text-[#EAECEF] hover:border-[#2C354B] transition-colors"
             >
-              {(['EQUITY', 'FNO', 'CRYPTO'] as MarketSegment[]).map((seg) => (
-                <option key={seg} value={seg} className="bg-[#12161F] text-[#EAECEF]">
-                  {MARKET_SEGMENT_LABELS[seg]}
-                </option>
-              ))}
-            </select>
+              <span
+                title={wsConnected ? 'Feed Connected' : 'Feed Offline'}
+                className={`h-2 w-2 rounded-full ${
+                  wsConnected ? 'bg-[#089981] pulse-dot' : 'bg-[#F23645]'
+                }`}
+              />
+              <span className="whitespace-nowrap">{MARKET_SEGMENT_LABELS[marketSegment]}</span>
+              <ChevronDown className="h-3.5 w-3.5 text-[#848E9C]" />
+            </button>
+
+            {segmentMenuOpen && (
+              <div className="absolute right-0 top-9 z-50 w-48 overflow-hidden rounded-md border border-[#2C354B] bg-[#12161F] py-1 shadow-2xl">
+                {(['EQUITY', 'FNO', 'CRYPTO'] as MarketSegment[]).map((seg) => {
+                  const selected = seg === marketSegment;
+                  return (
+                    <button
+                      key={seg}
+                      type="button"
+                      onClick={() => {
+                        setMarketSegment(seg);
+                        setSegmentMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
+                        selected
+                          ? 'bg-[#171C28] text-[#EAECEF] font-semibold'
+                          : 'text-[#848E9C] hover:bg-[#171C28]/70 hover:text-[#EAECEF]'
+                      }`}
+                    >
+                      <span>{MARKET_SEGMENT_LABELS[seg]}</span>
+                      {selected && <Check className="h-3.5 w-3.5 text-[#089981]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* User & Logout */}
@@ -240,6 +348,7 @@ export function AppShell() {
           })}
         </div>
       )}
+      <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>
   );
 }

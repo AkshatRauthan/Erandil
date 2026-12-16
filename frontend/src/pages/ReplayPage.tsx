@@ -29,6 +29,7 @@ export function ReplayPage() {
 
   const [sessions, setSessions] = useState<ReplaySessionInfo[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [symbolFilter, setSymbolFilter] = useState('');
   const [speed, setSpeed] = useState<number>(5);
   const [interval, setIntervalVal] = useState('1m');
   const [starting, setStarting] = useState(false);
@@ -108,16 +109,31 @@ export function ReplayPage() {
             REPLAY STUDIO
           </span>
 
+          <input
+            type="text"
+            value={symbolFilter}
+            onChange={(e) => setSymbolFilter(e.target.value)}
+            placeholder="Filter symbol..."
+            className="w-32 rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1 text-xs text-[#EAECEF] outline-none focus:border-[#F59E0B]"
+          />
+
           <select
             value={selectedSymbolId}
             onChange={(e) => setSelectedSymbolId(Number(e.target.value))}
             className="rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 py-1 text-xs text-[#EAECEF]"
           >
-            {instruments.map((inst) => (
-              <option key={inst.symbol_id} value={inst.symbol_id}>
-                {inst.instrument_key}
-              </option>
-            ))}
+            {instruments
+              .filter((i) =>
+                !symbolFilter.trim()
+                  ? true
+                  : i.instrument_key.toLowerCase().includes(symbolFilter.trim().toLowerCase())
+              )
+              .slice(0, 150)
+              .map((inst) => (
+                <option key={inst.symbol_id} value={inst.symbol_id}>
+                  {inst.instrument_key}
+                </option>
+              ))}
           </select>
 
           <select

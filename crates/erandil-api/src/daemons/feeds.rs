@@ -169,6 +169,61 @@ pub fn spawn_market_feeds(
                             timestamp: last.time,
                             ingest_ts_ns: chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
                         });
+                        if key == "NSE:NIFTY50" {
+                            use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+                            let spot_f = last.close.to_f64().unwrap_or(25650.0);
+                            let fut_sid = interner_ao.intern("NFO:NIFTY_FUT");
+                            let fut_px = last.close + rust_decimal::Decimal::from(45);
+                            let _ = tx_ao.send(MarketTick {
+                                symbol_id: fut_sid,
+                                ltp: fut_px,
+                                bid: fut_px,
+                                ask: fut_px,
+                                bid_qty: rust_decimal::Decimal::from(75),
+                                ask_qty: rust_decimal::Decimal::from(75),
+                                last_qty: rust_decimal::Decimal::from(75),
+                                volume_24h: None,
+                                open_interest: Some(1250000),
+                                timestamp: last.time,
+                                ingest_ts_ns: chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+                            });
+                            let base_strike = ((spot_f / 50.0).round() as i32) * 50;
+                            for strike in ((base_strike - 250)..=(base_strike + 250)).step_by(50) {
+                                for is_call in [true, false] {
+                                    let sfx = if is_call { "CE" } else { "PE" };
+                                    let opt_key = format!("NFO:NIFTY26DEC{strike}{sfx}");
+                                    let opt_sid = interner_ao.intern(&opt_key);
+                                    let g = erandil_domain::black_scholes_greeks(
+                                        spot_f,
+                                        strike as f64,
+                                        7.0 / 365.0,
+                                        0.065,
+                                        0.145,
+                                        is_call,
+                                    );
+                                    let prem = rust_decimal::Decimal::from_f64(
+                                        g.theoretical_price.max(0.5),
+                                    )
+                                        .unwrap_or(rust_decimal::Decimal::from(10))
+                                        .round_dp(2);
+                                    let _ = tx_ao.send(MarketTick {
+                                        symbol_id: opt_sid,
+                                        ltp: prem,
+                                        bid: prem,
+                                        ask: prem,
+                                        bid_qty: rust_decimal::Decimal::from(75),
+                                        ask_qty: rust_decimal::Decimal::from(75),
+                                        last_qty: rust_decimal::Decimal::from(75),
+                                        volume_24h: None,
+                                        open_interest: Some(450000),
+                                        timestamp: last.time,
+                                        ingest_ts_ns: chrono::Utc::now()
+                                            .timestamp_nanos_opt()
+                                            .unwrap_or(0),
+                                    });
+                                }
+                            }
+                        }
                     }
                     if upsert_candles_1m(&pool_ao, &bars).await.is_ok() {
                         info!(symbol = %key, count, "backfilled Angel One 1m candles into TimescaleDB");
