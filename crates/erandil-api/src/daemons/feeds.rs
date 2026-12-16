@@ -2,9 +2,10 @@ use erandil_domain::{MarketTick, OrderBookSnapshot, SymbolId, SymbolInterner};
 use erandil_engine::MatchingEngine;
 use erandil_feed::{
     DynamicFeedCmd, MarketFeed,
+    angelone::{AngelOneFeed, fetch_angelone_candles, sync_angelone_scrip_master},
     binance::{BinanceFeed, fetch_binance_klines, fetch_recent_1m_klines},
     catalog::{fetch_alpaca_us_catalog, fetch_binance_spot_catalog},
-    india::SimulatedNseFeed,
+    india::{AngelOneConfig, SimulatedNseFeed},
     us::{AlpacaConfig, AlpacaFeed, SimulatedUsFeed, fetch_alpaca_1m_bars},
     yahoo::run_yahoo_poller,
 };
@@ -139,8 +140,61 @@ pub fn spawn_market_feeds(
         });
     }
 
-    // Simulated NSE + NFO Option Chain
-    {
+    // Angel One SmartAPI (live NSE/NFO WS v2.0 + historical backfill) + Simulated NSE fallback
+    if let Some(angel_cfg) = AngelOneConfig::from_env() {
+        info!("ANGELONE_API_KEY detected: enabling live Angel One SmartAPI WS v2.0 + NSE historical candles");
+        let interner_ao = interner.clone();
+        let pool_ao = pool.clone();
+        let cfg_ao = angel_cfg.clone();
+        let tx_ao = tick_tx.clone();
+        tokio::spawn(async move {
+            let _ = sync_angelone_scrip_master().await;
+            for key in ["NSE:NIFTY50", "NSE:RELIANCE", "NSE:TCS", "NSE:HDFCBANK"] {
+                let sid = interner_ao.intern(key);
+                if let Ok(bars) = fetch_angelone_candles(&cfg_ao, key, sid, "1m", 15).await
+                    && !bars.is_empty()
+                {
+                    let count = bars.len();
+                    if let Some(last) = bars.last() {
+                        let _ = tx_ao.send(MarketTick {
+                            symbol_id: sid,
+                            ltp: last.close,
+                            bid: last.close,
+                            ask: last.close,
+                            bid_qty: rust_decimal::Decimal::from(100),
+                            ask_qty: rust_decimal::Decimal::from(100),
+                            last_qty: last.volume,
+                            volume_24h: None,
+                            open_interest: None,
+                            timestamp: last.time,
+                            ingest_ts_ns: chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+                        });
+                    }
+                    if upsert_candles_1m(&pool_ao, &bars).await.is_ok() {
+                        info!(symbol = %key, count, "backfilled Angel One 1m candles into TimescaleDB");
+                    }
+                }
+            }
+            let feed = AngelOneFeed::new(
+                cfg_ao,
+                interner_ao,
+                vec![
+                    "NSE:NIFTY50".to_string(),
+                    "NSE:BANKNIFTY".to_string(),
+                    "NSE:RELIANCE".to_string(),
+                    "NSE:TCS".to_string(),
+                    "NSE:HDFCBANK".to_string(),
+                    "NSE:INFY".to_string(),
+                    "NSE:ICICIBANK".to_string(),
+                    "NSE:SBIN".to_string(),
+                ],
+            );
+            if let Err(e) = feed.run(tx_ao).await {
+                error!(error = %e, "AngelOneFeed exited");
+            }
+        });
+    } else {
+        // Simulated NSE + NFO Option Chain fallback when Angel One is not configured
         let feed = SimulatedNseFeed::new(interner.clone());
         let tx = tick_tx.clone();
         tokio::spawn(async move {

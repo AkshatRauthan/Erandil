@@ -1,3 +1,4 @@
+pub mod angelone;
 pub mod binance;
 pub mod catalog;
 pub mod india;

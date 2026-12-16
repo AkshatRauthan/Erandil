@@ -10,7 +10,9 @@ use erandil_domain::{
 };
 use erandil_feed::{
     DynamicFeedCmd,
+    angelone::fetch_angelone_candles_before,
     binance::fetch_binance_klines_before,
+    india::AngelOneConfig,
     replay::{ReplayController, ReplaySessionInfo},
     us::{AlpacaConfig, fetch_alpaca_1m_bars},
     yahoo::{fetch_yahoo_1m_candles, to_yahoo_symbol},
@@ -258,7 +260,8 @@ pub async fn get_candles(
 
     let needs_backfill = candles.is_empty()
         || (q.interval != "1m" && candles.len() < 30)
-        || (q.before.is_some() && candles.len() < 50);
+        || (q.before.is_some() && candles.len() < 50)
+        || (AngelOneConfig::from_env().is_some() && candles.len() < 200);
 
     if needs_backfill && let Ok(Some(inst)) = get_instrument(&state.pool, sid).await {
         let end_ms = q.before.map(|sec| sec * 1000 - 1);
@@ -297,8 +300,39 @@ pub async fn get_candles(
                     candles = bars;
                 }
             }
-            Exchange::Nse | Exchange::Bse => {
-                if q.before.is_none() && candles.is_empty() {
+            Exchange::Nse | Exchange::Bse | Exchange::Nfo => {
+                if let Some(cfg) = AngelOneConfig::from_env() {
+                    let days = match q.interval.as_str() {
+                        "1m" => 15,
+                        "5m" | "15m" => 45,
+                        "1h" => 180,
+                        _ => 730,
+                    };
+                    if let Ok(bars) = fetch_angelone_candles_before(
+                        &cfg,
+                        &inst.instrument_key,
+                        sid,
+                        &q.interval,
+                        days,
+                        before_dt,
+                    )
+                    .await
+                        && !bars.is_empty()
+                    {
+                        if q.interval == "1m" {
+                            let pool_bg = state.pool.clone();
+                            let bars_bg = bars.clone();
+                            tokio::spawn(async move {
+                                let _ = upsert_candles_1m(&pool_bg, &bars_bg).await;
+                            });
+                        }
+                        candles = bars;
+                    }
+                }
+                if q.before.is_none()
+                    && candles.is_empty()
+                    && matches!(inst.exchange, Exchange::Nse | Exchange::Bse)
+                {
                     let ysym = to_yahoo_symbol(&inst.symbol, &inst.exchange.to_string());
                     if let Ok((bars, _)) = fetch_yahoo_1m_candles(&ysym, sid).await
                         && !bars.is_empty()
@@ -312,7 +346,6 @@ pub async fn get_candles(
                     }
                 }
             }
-            _ => {}
         }
     }
 

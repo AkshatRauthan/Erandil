@@ -10,7 +10,6 @@ import {
   type IPriceLine,
   type ISeriesApi,
   type UTCTimestamp,
-  type CandlestickData,
   type HistogramData,
 } from 'lightweight-charts';
 import { api } from '../api/client';
@@ -58,6 +57,8 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
   const priceLinesRef = useRef<IPriceLine[]>([]);
 
   const barsRef = useRef<OhlcvBar[]>([]);
+  const barMapRef = useRef<Map<number, OhlcvBar>>(new Map());
+  const legendElRef = useRef<HTMLDivElement | null>(null);
   const loadingMoreRef = useRef(false);
   const hasMoreRef = useRef(true);
   const symbolIdRef = useRef(symbolId);
@@ -73,11 +74,32 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     vwap: false,
   });
   const [logScale, setLogScale] = useState(false);
-  const [magnet, setMagnet] = useState(true);
+  const [magnet, setMagnet] = useState(false);
+  const [autoScale, setAutoScale] = useState(true);
   const [isFloating, setIsFloating] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [legendBar, setLegendBar] = useState<OhlcvBar | null>(null);
+
+  const updateLegendDom = (bar: OhlcvBar | null) => {
+    const el = legendElRef.current;
+    if (!el) return;
+    if (!bar) {
+      el.style.display = 'none';
+      return;
+    }
+    el.style.display = 'flex';
+    const pct = bar.open > 0 ? ((bar.close - bar.open) / bar.open) * 100 : 0;
+    const cls = pct >= 0 ? 'text-[#089981]' : 'text-[#F23645]';
+    const sign = pct >= 0 ? '+' : '';
+    const dec = bar.close > 0 && bar.close < 10 ? 4 : 2;
+    el.innerHTML =
+      `<span class="text-[#848E9C]">O <strong class="text-[#EAECEF]">${bar.open.toFixed(dec)}</strong></span>` +
+      `<span class="text-[#848E9C]">H <strong class="text-[#EAECEF]">${bar.high.toFixed(dec)}</strong></span>` +
+      `<span class="text-[#848E9C]">L <strong class="text-[#EAECEF]">${bar.low.toFixed(dec)}</strong></span>` +
+      `<span class="text-[#848E9C]">C <strong class="${cls}">${bar.close.toFixed(dec)}</strong></span>` +
+      `<span class="${cls}">${sign}${pct.toFixed(2)}%</span>` +
+      `<span class="text-[#848E9C]">V <strong class="text-[#EAECEF]">${bar.volume.toFixed(0)}</strong></span>`;
+  };
 
   // Floating window quick-trade bar state
   const segment = getInstrumentSegment(instrumentKey);
@@ -177,13 +199,27 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
       },
       rightPriceScale: {
         borderColor: '#1E2433',
-        scaleMargins: { top: 0.1, bottom: 0.2 },
+        autoScale: true,
+        scaleMargins: { top: 0.08, bottom: 0.12 },
       },
       timeScale: {
         borderColor: '#1E2433',
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 6,
+        barSpacing: 8,
+        minBarSpacing: 2,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: true,
+      },
+      handleScale: {
+        axisPressedMouseMove: { time: true, price: true },
+        mouseWheel: true,
+        pinch: true,
       },
       autoSize: true,
     });
@@ -281,12 +317,11 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time) {
-        setLegendBar(barsRef.current[barsRef.current.length - 1] ?? null);
+        updateLegendDom(barsRef.current[barsRef.current.length - 1] ?? null);
         return;
       }
-      const t = param.time as number;
-      const found = barsRef.current.find((b) => (b.time as number) === t);
-      if (found) setLegendBar(found);
+      const found = barMapRef.current.get(param.time as number);
+      if (found) updateLegendDom(found);
     });
 
     // Lazy-load older historical bars early (pre-fetch at 80 bars from left edge)
@@ -350,6 +385,7 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
           // Read live logical range right before prepending so active pan/inertia never snaps back
           const liveRange = chartRef.current?.timeScale().getVisibleLogicalRange() ?? range;
           barsRef.current = merged;
+          barMapRef.current = byTime;
           requestAnimationFrame(() => {
             if (symbolIdRef.current !== reqSym || intervalRef.current !== reqIv) return;
             syncAllSeries(merged);
@@ -374,15 +410,16 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     };
   }, []);
 
-  // Sync chart options (log scale & crosshair magnet)
+  // Sync chart options (log scale, autoScale & crosshair magnet)
   useEffect(() => {
     chartRef.current?.applyOptions({
       crosshair: { mode: magnet ? CrosshairMode.Magnet : CrosshairMode.Normal },
       rightPriceScale: {
+        autoScale,
         mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
       },
     });
-  }, [logScale, magnet]);
+  }, [logScale, magnet, autoScale]);
 
   const syncAllSeries = (bars: OhlcvBar[]) => {
     if (!candleSeriesRef.current || !lineSeriesRef.current || !areaSeriesRef.current || !volumeSeriesRef.current) {
@@ -396,20 +433,21 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
 
     if (chartMode === 'heikin') {
       candleSeriesRef.current.setData(toHeikinAshi(bars));
-    } else {
-      const candleData: CandlestickData[] = bars.map((b) => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }));
-      candleSeriesRef.current.setData(candleData);
+    } else if (chartMode === 'candles') {
+      candleSeriesRef.current.setData(
+        bars.map((b) => ({
+          time: b.time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        }))
+      );
+    } else if (chartMode === 'line') {
+      lineSeriesRef.current.setData(bars.map((b) => ({ time: b.time, value: b.close })));
+    } else if (chartMode === 'area') {
+      areaSeriesRef.current.setData(bars.map((b) => ({ time: b.time, value: b.close })));
     }
-
-    const lineData = bars.map((b) => ({ time: b.time, value: b.close }));
-    lineSeriesRef.current.setData(lineData);
-    areaSeriesRef.current.setData(lineData);
 
     const vols: HistogramData[] = bars.map((b) => ({
       time: b.time,
@@ -419,24 +457,26 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     volumeSeriesRef.current.setData(vols);
 
     ema9Ref.current?.applyOptions({ visible: indicators.ema9 });
-    ema9Ref.current?.setData(indicators.ema9 ? computeEma(bars, 9) : []);
+    if (indicators.ema9) ema9Ref.current?.setData(computeEma(bars, 9));
 
     ema21Ref.current?.applyOptions({ visible: indicators.ema21 });
-    ema21Ref.current?.setData(indicators.ema21 ? computeEma(bars, 21) : []);
+    if (indicators.ema21) ema21Ref.current?.setData(computeEma(bars, 21));
 
     sma50Ref.current?.applyOptions({ visible: indicators.sma50 });
-    sma50Ref.current?.setData(indicators.sma50 ? computeSma(bars, 50) : []);
+    if (indicators.sma50) sma50Ref.current?.setData(computeSma(bars, 50));
 
-    const bb = indicators.bb ? computeBollinger(bars, 20, 2) : { upper: [], middle: [], lower: [] };
     bbUpperRef.current?.applyOptions({ visible: indicators.bb });
     bbMidRef.current?.applyOptions({ visible: indicators.bb });
     bbLowerRef.current?.applyOptions({ visible: indicators.bb });
-    bbUpperRef.current?.setData(bb.upper);
-    bbMidRef.current?.setData(bb.middle);
-    bbLowerRef.current?.setData(bb.lower);
+    if (indicators.bb) {
+      const bb = computeBollinger(bars, 20, 2);
+      bbUpperRef.current?.setData(bb.upper);
+      bbMidRef.current?.setData(bb.middle);
+      bbLowerRef.current?.setData(bb.lower);
+    }
 
     vwapRef.current?.applyOptions({ visible: indicators.vwap });
-    vwapRef.current?.setData(indicators.vwap ? computeVwap(bars) : []);
+    if (indicators.vwap) vwapRef.current?.setData(computeVwap(bars));
   };
 
   // Fetch historical candles on symbolId or interval change
@@ -446,7 +486,8 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     hasMoreRef.current = true;
     loadingMoreRef.current = false;
     barsRef.current = [];
-    setLegendBar(null);
+    barMapRef.current.clear();
+    updateLegendDom(null);
 
     api
       .getCandles(symbolId, interval, 1000)
@@ -482,7 +523,8 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
           (a, b) => (a.time as number) - (b.time as number)
         );
         barsRef.current = bars;
-        setLegendBar(bars[bars.length - 1] ?? null);
+        barMapRef.current = byTime;
+        updateLegendDom(bars[bars.length - 1] ?? null);
         const lastClose = bars[bars.length - 1]?.close ?? 100;
         const isSubTen = lastClose > 0 && lastClose < 10;
         candleSeriesRef.current?.applyOptions({
@@ -491,14 +533,16 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
             : { type: 'price', precision: 2, minMove: 0.01 },
         });
         syncAllSeries(bars);
-        if (bars.length > 120) {
+        const visibleCount = Math.min(bars.length, 90);
+        if (bars.length > visibleCount) {
           chartRef.current?.timeScale().setVisibleLogicalRange({
-            from: bars.length - 120,
-            to: bars.length + 4,
+            from: bars.length - visibleCount,
+            to: bars.length + 5,
           });
         } else {
           chartRef.current?.timeScale().fitContent();
         }
+        chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
       })
       .catch(() => {
         barsRef.current = [];
@@ -558,7 +602,8 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     }
 
     const updated = bars[bars.length - 1];
-    setLegendBar({ ...updated });
+    barMapRef.current.set(updated.time as number, updated);
+    updateLegendDom(updated);
 
     try {
       if (chartMode === 'candles') {
@@ -647,11 +692,6 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     }
   }, [activePos, symbolOpenOrders, chartMode]);
 
-  const pctChange =
-    legendBar && legendBar.open > 0
-      ? ((legendBar.close - legendBar.open) / legendBar.open) * 100
-      : 0;
-
   const activeLtp = liveTick ? Number(liveTick.ltp) : 0;
   const activePosQty = activePos ? Number(activePos.net_qty) : 0;
   const activePosUpnl =
@@ -725,8 +765,38 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
             </div>
           </div>
 
-          {/* Right Corner Controls: Magnet, Log, Fit */}
-          <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+          {/* Right Corner Controls: Zoom, Auto, Fit, Fullscreen */}
+          <div className="flex shrink-0 items-center gap-1 text-[11px]">
+            <button
+              type="button"
+              title="Zoom In"
+              onClick={() => {
+                const ts = chartRef.current?.timeScale();
+                const r = ts?.getVisibleLogicalRange();
+                if (!ts || !r) return;
+                const span = r.to - r.from;
+                const nextSpan = Math.max(15, span * 0.7);
+                ts.setVisibleLogicalRange({ from: r.to - nextSpan, to: r.to });
+              }}
+              className="rounded border border-[#1E2433] px-1.5 py-0.5 text-[#848E9C] hover:text-[#EAECEF]"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              title="Zoom Out"
+              onClick={() => {
+                const ts = chartRef.current?.timeScale();
+                const r = ts?.getVisibleLogicalRange();
+                if (!ts || !r) return;
+                const span = r.to - r.from;
+                const nextSpan = Math.min(barsRef.current.length + 10, span * 1.4);
+                ts.setVisibleLogicalRange({ from: r.to - nextSpan, to: r.to });
+              }}
+              className="rounded border border-[#1E2433] px-1.5 py-0.5 text-[#848E9C] hover:text-[#EAECEF]"
+            >
+              -
+            </button>
             <button
               type="button"
               onClick={() => setMagnet((v) => !v)}
@@ -751,10 +821,49 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
             </button>
             <button
               type="button"
-              onClick={() => chartRef.current?.timeScale().fitContent()}
+              title="Toggle Price Auto-Scale"
+              onClick={() => {
+                setAutoScale(true);
+                chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+              }}
+              className={`rounded border px-2 py-0.5 ${
+                autoScale
+                  ? 'border-[#3B82F6]/40 bg-[#3B82F6]/15 text-[#3B82F6]'
+                  : 'border-[#1E2433] text-[#848E9C]'
+              }`}
+            >
+              Auto
+            </button>
+            <button
+              type="button"
+              title="Auto-fit latest candles & price scale"
+              onClick={() => {
+                const len = barsRef.current.length;
+                const vis = Math.min(len, 90);
+                if (len > vis) {
+                  chartRef.current?.timeScale().setVisibleLogicalRange({
+                    from: len - vis,
+                    to: len + 5,
+                  });
+                } else {
+                  chartRef.current?.timeScale().fitContent();
+                }
+                chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+              }}
               className="rounded border border-[#1E2433] px-2 py-0.5 text-[#848E9C] hover:text-[#EAECEF]"
             >
               Fit
+            </button>
+            <button
+              type="button"
+              title="Show all loaded history"
+              onClick={() => {
+                chartRef.current?.timeScale().fitContent();
+                chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+              }}
+              className="rounded border border-[#1E2433] px-2 py-0.5 text-[#848E9C] hover:text-[#EAECEF]"
+            >
+              All
             </button>
             <button
               type="button"
@@ -826,32 +935,11 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
 
       {/* Canvas + Floating OHLCV Legend */}
       <div className="relative flex-1 min-h-0 w-full overflow-hidden">
-        {legendBar && (
-          <div className="pointer-events-none absolute left-3 top-2 z-10 flex items-center gap-3 rounded bg-[#0B0E14]/80 px-2.5 py-1 text-[11px] mono backdrop-blur-sm border border-[#1E2433]/60">
-            <span className="text-[#848E9C]">
-              O <strong className="text-[#EAECEF]">{legendBar.open.toFixed(2)}</strong>
-            </span>
-            <span className="text-[#848E9C]">
-              H <strong className="text-[#EAECEF]">{legendBar.high.toFixed(2)}</strong>
-            </span>
-            <span className="text-[#848E9C]">
-              L <strong className="text-[#EAECEF]">{legendBar.low.toFixed(2)}</strong>
-            </span>
-            <span className="text-[#848E9C]">
-              C{' '}
-              <strong className={pctChange >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
-                {legendBar.close.toFixed(2)}
-              </strong>
-            </span>
-            <span className={pctChange >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
-              {pctChange >= 0 ? '+' : ''}
-              {pctChange.toFixed(2)}%
-            </span>
-            <span className="text-[#848E9C]">
-              V <strong className="text-[#EAECEF]">{legendBar.volume.toFixed(0)}</strong>
-            </span>
-          </div>
-        )}
+        <div
+          ref={legendElRef}
+          style={{ display: 'none' }}
+          className="pointer-events-none absolute left-3 top-2 z-10 items-center gap-3 rounded bg-[#0B0E14]/80 px-2.5 py-1 text-[11px] mono backdrop-blur-sm border border-[#1E2433]/60"
+        />
         <div ref={containerRef} className="absolute inset-0" />
       </div>
 

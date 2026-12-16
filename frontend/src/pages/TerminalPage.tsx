@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../api/client';
 import { CandlestickChart } from '../components/CandlestickChart';
 import { OrderBookPanel } from '../components/OrderBookPanel';
@@ -26,6 +27,7 @@ export function TerminalPage() {
   } = useMarketStore();
   const pushToast = useToastStore((s) => s.push);
   const [bottomTab, setBottomTab] = useState<BottomTab>('positions');
+  const [blotterOpen, setBlotterOpen] = useState(true);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [editPrice, setEditPrice] = useState('');
   const [editQty, setEditQty] = useState('');
@@ -140,9 +142,13 @@ export function TerminalPage() {
           <CandlestickChart symbolId={selectedSymbolId} instrumentKey={instrumentKey} />
         </div>
 
-        {/* Bottom Positions / Orders Blotter */}
-        <div className="flex h-60 shrink-0 flex-col border-t border-[#1E2433] bg-[#12161F]">
-          <div className="flex h-9 items-center justify-between border-b border-[#1E2433] px-3">
+        {/* Bottom Positions / Orders Blotter (compact + collapsible for taller chart) */}
+        <div
+          className={`flex shrink-0 flex-col border-t border-[#1E2433] bg-[#12161F] transition-all ${
+            blotterOpen ? 'h-36' : 'h-9'
+          }`}
+        >
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#1E2433] px-3">
             <div className="flex items-center gap-2 text-xs font-medium">
               <button
                 type="button"
@@ -199,9 +205,22 @@ export function TerminalPage() {
               <span className="text-[11px] font-semibold text-[#848E9C]">
                 {MARKET_SEGMENT_LABELS[marketSegment]} Blotter
               </span>
+              <button
+                type="button"
+                onClick={() => setBlotterOpen((v) => !v)}
+                title={blotterOpen ? 'Collapse Blotter' : 'Expand Blotter'}
+                className="rounded p-1 text-[#848E9C] hover:bg-[#171C28] hover:text-[#EAECEF]"
+              >
+                {blotterOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
           </div>
 
+          {blotterOpen && (
           <div className="flex-1 overflow-auto">
             {bottomTab === 'positions' && (
               <table className="w-full text-left text-xs">
@@ -347,6 +366,7 @@ export function TerminalPage() {
               </table>
             )}
           </div>
+          )}
         </div>
       </div>
 
