@@ -1,7 +1,8 @@
 use chrono::Utc;
 use dashmap::DashMap;
 use erandil_domain::{
-    Fill, MarketTick, Order, OrderStatus, OrderType, Side, SymbolId,
+    Fill, MarketTick, Order, OrderBookSnapshot, OrderStatus, OrderType, Side, SymbolId,
+    TimeInForce,
 };
 use erandil_rms::{DEFAULT_FEE_BPS, compute_fee};
 use rust_decimal::Decimal;
@@ -17,6 +18,7 @@ const DEFAULT_SHARDS: usize = 4;
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     OrderFilled { order: Order, fill: Fill },
+    OrderPartiallyFilled { order: Order, fill: Fill },
     OrderOpened { order: Order },
     OrderCancelled { order: Order },
 }
@@ -24,15 +26,25 @@ pub enum EngineEvent {
 #[derive(Debug, Clone)]
 pub enum ExecutionOutcome {
     Filled { order: Order, fill: Fill },
+    PartiallyFilled { order: Order, fill: Fill },
     Opened { order: Order },
     Rejected { order: Order, reason: String },
 }
 
 enum ShardCmd {
     Tick(MarketTick),
+    Depth(OrderBookSnapshot),
     SubmitOrder {
         order: Order,
         reply: oneshot::Sender<ExecutionOutcome>,
+    },
+    ModifyOrder {
+        order_id: Uuid,
+        symbol_id: SymbolId,
+        qty: Option<Decimal>,
+        limit_price: Option<Decimal>,
+        trigger_price: Option<Decimal>,
+        reply: oneshot::Sender<Option<ExecutionOutcome>>,
     },
     CancelOrder {
         order_id: Uuid,
@@ -44,6 +56,7 @@ enum ShardCmd {
 #[derive(Default)]
 struct SymbolBook {
     latest_tick: Option<MarketTick>,
+    latest_depth: Option<OrderBookSnapshot>,
     resting_buys: BTreeMap<Decimal, VecDeque<Order>>,
     resting_sells: BTreeMap<Decimal, VecDeque<Order>>,
     sl_buys: BTreeMap<Decimal, VecDeque<Order>>,
@@ -96,6 +109,12 @@ impl MatchingEngine {
         let _ = self.shard_for(tick.symbol_id).try_send(ShardCmd::Tick(tick));
     }
 
+    pub fn on_depth(&self, snapshot: OrderBookSnapshot) {
+        let _ = self
+            .shard_for(snapshot.symbol_id)
+            .try_send(ShardCmd::Depth(snapshot));
+    }
+
     pub fn latest_quote(&self, symbol_id: SymbolId) -> Option<MarketTick> {
         self.quotes.get(&symbol_id).map(|v| v.clone())
     }
@@ -111,6 +130,29 @@ impl MatchingEngine {
             .await
             .map_err(|_| "engine shard unavailable".to_string())?;
         rx.await.map_err(|_| "engine shard dropped reply".to_string())
+    }
+
+    pub async fn modify_order(
+        &self,
+        symbol_id: SymbolId,
+        order_id: Uuid,
+        qty: Option<Decimal>,
+        limit_price: Option<Decimal>,
+        trigger_price: Option<Decimal>,
+    ) -> Option<ExecutionOutcome> {
+        let (tx, rx) = oneshot::channel();
+        self.shard_for(symbol_id)
+            .send(ShardCmd::ModifyOrder {
+                order_id,
+                symbol_id,
+                qty,
+                limit_price,
+                trigger_price,
+                reply: tx,
+            })
+            .await
+            .ok()?;
+        rx.await.ok().flatten()
     }
 
     pub async fn cancel_order(&self, symbol_id: SymbolId, order_id: Uuid) -> Option<Order> {
@@ -147,26 +189,33 @@ async fn run_shard(
                 metrics::histogram!("erandil_engine_tick_us")
                     .record(start.elapsed().as_micros() as f64);
             }
+            ShardCmd::Depth(snapshot) => {
+                let book = books.entry(snapshot.symbol_id).or_default();
+                book.latest_depth = Some(snapshot);
+            }
             ShardCmd::SubmitOrder { order, reply } => {
                 let start = Instant::now();
                 let book = books.entry(order.symbol_id).or_default();
                 let outcome = evaluate_new_order(book, order);
-                match &outcome {
-                    ExecutionOutcome::Filled { order, fill } => {
-                        let _ = events_tx.send(EngineEvent::OrderFilled {
-                            order: order.clone(),
-                            fill: fill.clone(),
-                        });
-                    }
-                    ExecutionOutcome::Opened { order } => {
-                        let _ = events_tx.send(EngineEvent::OrderOpened {
-                            order: order.clone(),
-                        });
-                    }
-                    ExecutionOutcome::Rejected { .. } => {}
-                }
+                emit_outcome_event(&events_tx, &outcome);
                 metrics::histogram!("erandil_engine_match_duration_us")
                     .record(start.elapsed().as_micros() as f64);
+                let _ = reply.send(outcome);
+            }
+            ShardCmd::ModifyOrder {
+                order_id,
+                symbol_id,
+                qty,
+                limit_price,
+                trigger_price,
+                reply,
+            } => {
+                let outcome = books.get_mut(&symbol_id).and_then(|book| {
+                    modify_resting_order(book, order_id, qty, limit_price, trigger_price)
+                });
+                if let Some(ref out) = outcome {
+                    emit_outcome_event(&events_tx, out);
+                }
                 let _ = reply.send(outcome);
             }
             ShardCmd::CancelOrder {
@@ -183,6 +232,29 @@ async fn run_shard(
                 let _ = reply.send(cancelled);
             }
         }
+    }
+}
+
+fn emit_outcome_event(events_tx: &broadcast::Sender<EngineEvent>, outcome: &ExecutionOutcome) {
+    match outcome {
+        ExecutionOutcome::Filled { order, fill } => {
+            let _ = events_tx.send(EngineEvent::OrderFilled {
+                order: order.clone(),
+                fill: fill.clone(),
+            });
+        }
+        ExecutionOutcome::PartiallyFilled { order, fill } => {
+            let _ = events_tx.send(EngineEvent::OrderPartiallyFilled {
+                order: order.clone(),
+                fill: fill.clone(),
+            });
+        }
+        ExecutionOutcome::Opened { order } => {
+            let _ = events_tx.send(EngineEvent::OrderOpened {
+                order: order.clone(),
+            });
+        }
+        ExecutionOutcome::Rejected { .. } => {}
     }
 }
 
@@ -206,14 +278,28 @@ fn compute_exec_price(side: Side, qty: Decimal, tick: &MarketTick) -> Decimal {
     }
 }
 
-fn build_fill(mut order: Order, exec_price: Decimal) -> (Order, Fill) {
+fn build_partial_fill(
+    mut order: Order,
+    fill_qty: Decimal,
+    exec_price: Decimal,
+    final_status: OrderStatus,
+) -> (Order, Fill) {
     let now = Utc::now();
-    let notional = (order.qty * exec_price).round_dp(8);
+    let notional = (fill_qty * exec_price).round_dp(8);
     let fee = compute_fee(notional, DEFAULT_FEE_BPS);
 
-    order.filled_qty = order.qty;
-    order.avg_fill_price = Some(exec_price);
-    order.status = OrderStatus::Filled;
+    let prev_filled = order.filled_qty;
+    let prev_notional = prev_filled * order.avg_fill_price.unwrap_or(Decimal::ZERO);
+    let total_filled = prev_filled + fill_qty;
+    let avg_price = if total_filled > Decimal::ZERO {
+        ((prev_notional + notional) / total_filled).round_dp(8)
+    } else {
+        exec_price
+    };
+
+    order.filled_qty = total_filled;
+    order.avg_fill_price = Some(avg_price);
+    order.status = final_status;
     order.updated_at = now;
 
     let fill = Fill {
@@ -222,7 +308,7 @@ fn build_fill(mut order: Order, exec_price: Decimal) -> (Order, Fill) {
         account_id: order.account_id,
         symbol_id: order.symbol_id,
         side: order.side,
-        qty: order.qty,
+        qty: fill_qty,
         price: exec_price,
         brokerage: fee,
         exchange_fee: Decimal::ZERO,
@@ -233,19 +319,111 @@ fn build_fill(mut order: Order, exec_price: Decimal) -> (Order, Fill) {
     (order, fill)
 }
 
+fn build_fill(order: Order, exec_price: Decimal) -> (Order, Fill) {
+    let remaining = order.qty - order.filled_qty;
+    build_partial_fill(order, remaining, exec_price, OrderStatus::Filled)
+}
+
+/// Walk L2 depth (if present) or fall back to L1 tick to compute `(fillable_qty, vwap_price)`.
+fn compute_book_match(
+    book: &SymbolBook,
+    side: Side,
+    remaining_qty: Decimal,
+    limit_price: Option<Decimal>,
+    tick: &MarketTick,
+) -> (Decimal, Decimal) {
+    if let Some(ref depth) = book.latest_depth {
+        let levels = match side {
+            Side::Buy => &depth.asks,
+            Side::Sell => &depth.bids,
+        };
+        if !levels.is_empty() {
+            let mut filled = Decimal::ZERO;
+            let mut notional = Decimal::ZERO;
+            for lvl in levels {
+                if let Some(lp) = limit_price {
+                    let crosses = match side {
+                        Side::Buy => lvl.price <= lp,
+                        Side::Sell => lvl.price >= lp,
+                    };
+                    if !crosses {
+                        break;
+                    }
+                }
+                let take = (remaining_qty - filled).min(lvl.qty);
+                if take > Decimal::ZERO {
+                    filled += take;
+                    notional += take * lvl.price;
+                }
+                if filled >= remaining_qty {
+                    break;
+                }
+            }
+            if filled > Decimal::ZERO {
+                return (filled, (notional / filled).round_dp(8));
+            }
+            return (Decimal::ZERO, Decimal::ZERO);
+        }
+    }
+
+    match limit_price {
+        None => (remaining_qty, compute_exec_price(side, remaining_qty, tick)),
+        Some(lp) => {
+            let marketable = match side {
+                Side::Buy => lp >= tick.ask,
+                Side::Sell => lp <= tick.bid,
+            };
+            if marketable {
+                let px = match side {
+                    Side::Buy => tick.ask,
+                    Side::Sell => tick.bid,
+                };
+                (remaining_qty, px)
+            } else {
+                (Decimal::ZERO, Decimal::ZERO)
+            }
+        }
+    }
+}
+
+fn reject_order(mut order: Order, reason: impl Into<String>) -> ExecutionOutcome {
+    let reason_str = reason.into();
+    order.status = OrderStatus::Rejected;
+    order.reject_reason = Some(reason_str.clone());
+    order.updated_at = Utc::now();
+    ExecutionOutcome::Rejected {
+        order,
+        reason: reason_str,
+    }
+}
+
 fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutcome {
     let Some(tick) = book.latest_tick.clone() else {
-        order.status = OrderStatus::Rejected;
-        order.reject_reason = Some("no quote available".to_string());
-        return ExecutionOutcome::Rejected {
-            order,
-            reason: "no quote available".to_string(),
-        };
+        return reject_order(order, "no quote available");
     };
+
+    let remaining = order.qty - order.filled_qty;
+    if remaining <= Decimal::ZERO {
+        return reject_order(order, "remaining qty must be positive");
+    }
 
     match order.order_type {
         OrderType::Market => {
-            let price = compute_exec_price(order.side, order.qty, &tick);
+            let (fillable, price) = compute_book_match(book, order.side, remaining, None, &tick);
+            if order.time_in_force == TimeInForce::Fok && fillable < remaining {
+                return reject_order(order, "FOK order could not be completely filled");
+            }
+            if fillable <= Decimal::ZERO {
+                return reject_order(order, "no liquidity available for market order");
+            }
+            if fillable < remaining {
+                let (partial_order, fill) =
+                    build_partial_fill(order, fillable, price, OrderStatus::PartiallyFilled);
+                return ExecutionOutcome::PartiallyFilled {
+                    order: partial_order,
+                    fill,
+                };
+            }
             let (filled_order, fill) = build_fill(order, price);
             ExecutionOutcome::Filled {
                 order: filled_order,
@@ -254,15 +432,39 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
         }
         OrderType::Limit => {
             let limit = order.limit_price.unwrap_or(tick.ltp);
-            let marketable = match order.side {
-                Side::Buy => limit >= tick.ask,
-                Side::Sell => limit <= tick.bid,
-            };
-            if marketable {
-                let price = match order.side {
-                    Side::Buy => tick.ask,
-                    Side::Sell => tick.bid,
-                };
+            let (fillable, price) =
+                compute_book_match(book, order.side, remaining, Some(limit), &tick);
+
+            if order.post_only && fillable > Decimal::ZERO {
+                return reject_order(order, "post_only order would immediately cross the spread");
+            }
+
+            if order.time_in_force == TimeInForce::Fok && fillable < remaining {
+                return reject_order(order, "FOK order could not be completely filled");
+            }
+
+            if order.time_in_force == TimeInForce::Ioc && fillable <= Decimal::ZERO {
+                return reject_order(order, "IOC order had no immediately fillable liquidity");
+            }
+
+            if fillable > Decimal::ZERO {
+                if fillable < remaining {
+                    let (partial_order, fill) =
+                        build_partial_fill(order, fillable, price, OrderStatus::PartiallyFilled);
+                    if partial_order.time_in_force != TimeInForce::Ioc {
+                        let map = match partial_order.side {
+                            Side::Buy => &mut book.resting_buys,
+                            Side::Sell => &mut book.resting_sells,
+                        };
+                        map.entry(limit)
+                            .or_default()
+                            .push_back(partial_order.clone());
+                    }
+                    return ExecutionOutcome::PartiallyFilled {
+                        order: partial_order,
+                        fill,
+                    };
+                }
                 let (filled_order, fill) = build_fill(order, price);
                 ExecutionOutcome::Filled {
                     order: filled_order,
@@ -285,9 +487,12 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
                 Side::Sell => tick.ltp <= trigger,
             };
             if triggered {
-                // Promote immediately
                 if order.order_type == OrderType::SlM {
-                    let price = compute_exec_price(order.side, order.qty, &tick);
+                    let (fillable, price) =
+                        compute_book_match(book, order.side, remaining, None, &tick);
+                    if fillable <= Decimal::ZERO {
+                        return reject_order(order, "no liquidity available for triggered SL-M");
+                    }
                     let (filled_order, fill) = build_fill(order, price);
                     ExecutionOutcome::Filled {
                         order: filled_order,
@@ -393,7 +598,7 @@ fn process_triggers_and_resting(
     }
 }
 
-fn remove_resting_order(book: &mut SymbolBook, order_id: Uuid) -> Option<Order> {
+fn take_resting_order(book: &mut SymbolBook, order_id: Uuid) -> Option<Order> {
     let maps = [
         &mut book.resting_buys,
         &mut book.resting_sells,
@@ -404,9 +609,7 @@ fn remove_resting_order(book: &mut SymbolBook, order_id: Uuid) -> Option<Order> 
         let mut empty_key = None;
         for (price, queue) in map.iter_mut() {
             if let Some(pos) = queue.iter().position(|o| o.id == order_id) {
-                let mut ord = queue.remove(pos)?;
-                ord.status = OrderStatus::Cancelled;
-                ord.updated_at = Utc::now();
+                let ord = queue.remove(pos)?;
                 if queue.is_empty() {
                     empty_key = Some(*price);
                 }
@@ -418,6 +621,38 @@ fn remove_resting_order(book: &mut SymbolBook, order_id: Uuid) -> Option<Order> 
         }
     }
     None
+}
+
+fn remove_resting_order(book: &mut SymbolBook, order_id: Uuid) -> Option<Order> {
+    let mut ord = take_resting_order(book, order_id)?;
+    ord.status = OrderStatus::Cancelled;
+    ord.updated_at = Utc::now();
+    Some(ord)
+}
+
+fn modify_resting_order(
+    book: &mut SymbolBook,
+    order_id: Uuid,
+    qty: Option<Decimal>,
+    limit_price: Option<Decimal>,
+    trigger_price: Option<Decimal>,
+) -> Option<ExecutionOutcome> {
+    let mut ord = take_resting_order(book, order_id)?;
+    if let Some(new_qty) = qty {
+        if new_qty <= ord.filled_qty {
+            // Re-insert unchanged and reject modification
+            return Some(reject_order(ord, "modified qty must exceed filled_qty"));
+        }
+        ord.qty = new_qty;
+    }
+    if let Some(lp) = limit_price {
+        ord.limit_price = Some(lp);
+    }
+    if let Some(tp) = trigger_price {
+        ord.trigger_price = Some(tp);
+    }
+    ord.updated_at = Utc::now();
+    Some(evaluate_new_order(book, ord))
 }
 
 #[cfg(test)]
@@ -456,6 +691,9 @@ mod tests {
             limit_price: limit,
             trigger_price: None,
             avg_fill_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
             status: OrderStatus::PendingRms,
             reject_reason: None,
             created_at: now,
@@ -494,5 +732,50 @@ mod tests {
             }
         }
         assert!(got_fill);
+    }
+
+    #[tokio::test]
+    async fn post_only_rejects_marketable_and_l2_depth_walks_ioc_fok() {
+        use erandil_domain::{BookLevel, OrderBookSnapshot};
+
+        let engine = MatchingEngine::new();
+        engine.on_tick(mk_tick(dec!(100))); // bid=99, ask=101
+        engine.on_depth(OrderBookSnapshot {
+            symbol_id: SymbolId(1),
+            bids: vec![BookLevel { price: dec!(99), qty: dec!(2) }],
+            asks: vec![
+                BookLevel { price: dec!(101), qty: dec!(2) },
+                BookLevel { price: dec!(102), qty: dec!(3) },
+            ],
+            timestamp: Utc::now(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // 1. post_only crossing spread -> Rejected
+        let mut po = mk_order(Side::Buy, OrderType::Limit, Some(dec!(101)));
+        po.post_only = true;
+        let res = engine.submit_order(po).await.unwrap();
+        assert!(matches!(res, ExecutionOutcome::Rejected { .. }));
+
+        // 2. FOK needing 10 qty when only 5 on book -> Rejected
+        let mut fok = mk_order(Side::Buy, OrderType::Limit, Some(dec!(105)));
+        fok.qty = dec!(10);
+        fok.time_in_force = TimeInForce::Fok;
+        let res = engine.submit_order(fok).await.unwrap();
+        assert!(matches!(res, ExecutionOutcome::Rejected { .. }));
+
+        // 3. IOC needing 4 qty -> Filled across L2 depth (2@101 + 2@102 = 101.50)
+        let mut ioc = mk_order(Side::Buy, OrderType::Limit, Some(dec!(102)));
+        ioc.qty = dec!(4);
+        ioc.time_in_force = TimeInForce::Ioc;
+        let res = engine.submit_order(ioc).await.unwrap();
+        match res {
+            ExecutionOutcome::Filled { order, fill } => {
+                assert_eq!(fill.qty, dec!(4));
+                assert_eq!(fill.price, dec!(101.50000000));
+                assert_eq!(order.status, OrderStatus::Filled);
+            }
+            other => panic!("expected Filled across L2 depth, got {other:?}"),
+        }
     }
 }

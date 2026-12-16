@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use erandil_domain::{
     AssetClass, Exchange, Fill, Instrument, LedgerEntry, OptionType, Order, OrderStatus, OrderType,
-    Position, ProductType, Side, SymbolId, TradingAccount,
+    Position, ProductType, Side, SymbolId, TimeInForce, TradingAccount,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -99,6 +99,24 @@ fn parse_status(s: &str) -> OrderStatus {
     }
 }
 
+fn tif_str(t: TimeInForce) -> &'static str {
+    match t {
+        TimeInForce::Day => "DAY",
+        TimeInForce::Ioc => "IOC",
+        TimeInForce::Fok => "FOK",
+        TimeInForce::Gtc => "GTC",
+    }
+}
+
+fn parse_tif(s: &str) -> TimeInForce {
+    match s {
+        "IOC" => TimeInForce::Ioc,
+        "FOK" => TimeInForce::Fok,
+        "GTC" => TimeInForce::Gtc,
+        _ => TimeInForce::Day,
+    }
+}
+
 /// Ensure default paper trading accounts (USDT + INR) exist for Stage 2 & Stage 3 testing.
 pub async fn ensure_demo_account(pool: &PgPool) -> anyhow::Result<TradingAccount> {
     let mut tx = pool.begin().await?;
@@ -175,6 +193,32 @@ pub async fn list_accounts(pool: &PgPool) -> anyhow::Result<Vec<TradingAccount>>
     let rows = sqlx::query(
         "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts ORDER BY updated_at DESC",
     )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| TradingAccount {
+            id: row.get("id"),
+            user_id: row.get("user_id"),
+            mode: row.get("mode"),
+            currency: row.get("currency"),
+            initial_capital: row.get("initial_capital"),
+            available_cash: row.get("available_cash"),
+            blocked_margin: row.get("blocked_margin"),
+            updated_at: row.get("updated_at"),
+        })
+        .collect())
+}
+
+pub async fn list_accounts_for_user(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> anyhow::Result<Vec<TradingAccount>> {
+    let rows = sqlx::query(
+        "SELECT id, user_id, mode, currency, initial_capital, available_cash, blocked_margin, updated_at FROM trading_accounts WHERE user_id = $1 ORDER BY mode ASC, currency ASC",
+    )
+    .bind(user_id)
     .fetch_all(pool)
     .await?;
 
@@ -274,6 +318,9 @@ fn row_to_order(r: &sqlx::postgres::PgRow) -> Order {
         limit_price: r.get("limit_price"),
         trigger_price: r.get("trigger_price"),
         avg_fill_price: r.get("avg_fill_price"),
+        time_in_force: parse_tif(r.try_get::<String, _>("time_in_force").as_deref().unwrap_or("DAY")),
+        post_only: r.try_get::<bool, _>("post_only").unwrap_or(false),
+        reduce_only: r.try_get::<bool, _>("reduce_only").unwrap_or(false),
         status: parse_status(r.get("status")),
         reject_reason: r.get("reject_reason"),
         created_at: r.get("created_at"),
@@ -330,8 +377,8 @@ pub async fn reserve_order_margin(
 
     sqlx::query(
         r#"
-        INSERT INTO orders (id, account_id, symbol_id, idempotency_key, side, order_type, product_type, qty, filled_qty, limit_price, trigger_price, status, reserved_margin, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14)
+        INSERT INTO orders (id, account_id, symbol_id, idempotency_key, side, order_type, product_type, qty, filled_qty, limit_price, trigger_price, time_in_force, post_only, reduce_only, status, reserved_margin, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         "#,
     )
     .bind(order.id)
@@ -344,6 +391,9 @@ pub async fn reserve_order_margin(
     .bind(order.qty)
     .bind(order.limit_price)
     .bind(order.trigger_price)
+    .bind(tif_str(order.time_in_force))
+    .bind(order.post_only)
+    .bind(order.reduce_only)
     .bind(status_str(OrderStatus::Open))
     .bind(reserved_margin)
     .bind(order.created_at)
@@ -383,6 +433,23 @@ pub async fn settle_fill(pool: &PgPool, order: &Order, fill: &Fill) -> anyhow::R
         return Ok(());
     }
     let reserved_margin: Decimal = ord_row.get("reserved_margin");
+    let remaining_before = (order.qty - (order.filled_qty - fill.qty)).max(Decimal::ZERO);
+    let release_margin = if order.status == OrderStatus::PartiallyFilled
+        && order.time_in_force != TimeInForce::Ioc
+        && remaining_before > Decimal::ZERO
+    {
+        ((reserved_margin * fill.qty) / remaining_before)
+            .round_dp(8)
+            .min(reserved_margin)
+    } else {
+        reserved_margin
+    };
+    let remaining_reserved = (reserved_margin - release_margin).max(Decimal::ZERO);
+    let next_status = if order.status == OrderStatus::PartiallyFilled {
+        "PARTIALLY_FILLED"
+    } else {
+        "FILLED"
+    };
 
     let acc_row = sqlx::query(
         "SELECT available_cash, blocked_margin FROM trading_accounts WHERE id = $1 FOR UPDATE",
@@ -396,10 +463,12 @@ pub async fn settle_fill(pool: &PgPool, order: &Order, fill: &Fill) -> anyhow::R
 
     // 1. Update order
     sqlx::query(
-        "UPDATE orders SET status = 'FILLED', filled_qty = $1, avg_fill_price = $2, reserved_margin = 0, updated_at = NOW() WHERE id = $3",
+        "UPDATE orders SET status = $1, filled_qty = $2, avg_fill_price = $3, reserved_margin = $4, updated_at = NOW() WHERE id = $5",
     )
+    .bind(next_status)
     .bind(order.filled_qty)
     .bind(order.avg_fill_price)
+    .bind(remaining_reserved)
     .bind(order.id)
     .execute(&mut *tx)
     .await?;
@@ -488,16 +557,16 @@ pub async fn settle_fill(pool: &PgPool, order: &Order, fill: &Fill) -> anyhow::R
     .await?;
 
     // 4. Release reserved margin and settle fill cash + fees in ledger
-    let new_blocked = (blocked - reserved_margin).max(Decimal::ZERO);
-    if reserved_margin > Decimal::ZERO {
-        cash += reserved_margin;
+    let new_blocked = (blocked - release_margin).max(Decimal::ZERO);
+    if release_margin > Decimal::ZERO {
+        cash += release_margin;
         sqlx::query(
             "INSERT INTO ledger_entries (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, 'MARGIN_RELEASE', $4, $5)",
         )
         .bind(order.account_id)
         .bind(order.id)
         .bind(fill.id)
-        .bind(reserved_margin)
+        .bind(release_margin)
         .bind(cash)
         .execute(&mut *tx)
         .await?;
@@ -627,6 +696,138 @@ pub async fn cancel_order_db(pool: &PgPool, order_id: Uuid) -> anyhow::Result<Op
 
     tx.commit().await?;
     Ok(Some(row_to_order(&updated)))
+}
+
+/// Modify an open/partially-filled order in Postgres, adjusting reserved margin by delta.
+pub async fn modify_order_db(
+    pool: &PgPool,
+    order_id: Uuid,
+    new_qty: Decimal,
+    new_limit_price: Option<Decimal>,
+    new_trigger_price: Option<Decimal>,
+    new_reserved_margin: Decimal,
+) -> anyhow::Result<Order> {
+    let mut tx = pool.begin().await?;
+
+    let ord_row = sqlx::query("SELECT * FROM orders WHERE id = $1 FOR UPDATE")
+        .bind(order_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    let status: String = ord_row.get("status");
+    if status != "OPEN" && status != "PARTIALLY_FILLED" {
+        anyhow::bail!("cannot modify order in status {status}");
+    }
+
+    let account_id: Uuid = ord_row.get("account_id");
+    let old_reserved: Decimal = ord_row.get("reserved_margin");
+    let delta = new_reserved_margin - old_reserved;
+
+    if delta != Decimal::ZERO {
+        let acc_row = sqlx::query(
+            "SELECT available_cash, blocked_margin FROM trading_accounts WHERE id = $1 FOR UPDATE",
+        )
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let cash: Decimal = acc_row.get("available_cash");
+        let blocked: Decimal = acc_row.get("blocked_margin");
+
+        if delta > Decimal::ZERO && cash < delta {
+            anyhow::bail!("insufficient available cash for order modification: need extra {delta}");
+        }
+
+        let new_cash = cash - delta;
+        let new_blocked = (blocked + delta).max(Decimal::ZERO);
+
+        sqlx::query(
+            "UPDATE trading_accounts SET available_cash = $1, blocked_margin = $2, updated_at = NOW() WHERE id = $3",
+        )
+        .bind(new_cash)
+        .bind(new_blocked)
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let entry_type = if delta > Decimal::ZERO {
+            "MARGIN_BLOCK"
+        } else {
+            "MARGIN_RELEASE"
+        };
+        sqlx::query(
+            "INSERT INTO ledger_entries (account_id, ref_order_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(account_id)
+        .bind(order_id)
+        .bind(entry_type)
+        .bind(-delta)
+        .bind(new_cash)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let updated = sqlx::query(
+        r#"
+        UPDATE orders
+        SET qty = $1, limit_price = $2, trigger_price = $3, reserved_margin = $4, updated_at = NOW()
+        WHERE id = $5
+        RETURNING *
+        "#,
+    )
+    .bind(new_qty)
+    .bind(new_limit_price)
+    .bind(new_trigger_price)
+    .bind(new_reserved_margin)
+    .bind(order_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_order(&updated))
+}
+
+/// Cancel all OPEN/PARTIALLY_FILLED orders for an account (optionally filtered by symbol_id) and release all margin.
+pub async fn cancel_all_orders_db(
+    pool: &PgPool,
+    account_id: Uuid,
+    symbol_id: Option<i32>,
+) -> anyhow::Result<Vec<Order>> {
+    let rows = match symbol_id {
+        Some(sid) => {
+            sqlx::query(
+                "SELECT id FROM orders WHERE account_id = $1 AND symbol_id = $2 AND status IN ('OPEN', 'PARTIALLY_FILLED')",
+            )
+            .bind(account_id)
+            .bind(sid)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                "SELECT id FROM orders WHERE account_id = $1 AND status IN ('OPEN', 'PARTIALLY_FILLED')",
+            )
+            .bind(account_id)
+            .fetch_all(pool)
+            .await?
+        }
+    };
+
+    let mut cancelled = Vec::with_capacity(rows.len());
+    for r in rows {
+        let oid: Uuid = r.get("id");
+        if let Some(ord) = cancel_order_db(pool, oid).await? {
+            cancelled.push(ord);
+        }
+    }
+    Ok(cancelled)
+}
+
+pub async fn get_order(pool: &PgPool, order_id: Uuid) -> anyhow::Result<Option<Order>> {
+    let row = sqlx::query("SELECT * FROM orders WHERE id = $1")
+        .bind(order_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.as_ref().map(row_to_order))
 }
 
 pub async fn list_orders(pool: &PgPool, account_id: Option<Uuid>) -> anyhow::Result<Vec<Order>> {

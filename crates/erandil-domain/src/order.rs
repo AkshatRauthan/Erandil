@@ -30,6 +30,16 @@ pub enum ProductType {
     Perp,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum TimeInForce {
+    #[default]
+    Day,
+    Ioc,
+    Fok,
+    Gtc,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum OrderStatus {
@@ -52,6 +62,19 @@ pub struct PlaceOrderRequest {
     pub qty: Decimal,
     pub limit_price: Option<Decimal>,
     pub trigger_price: Option<Decimal>,
+    #[serde(default)]
+    pub time_in_force: TimeInForce,
+    #[serde(default)]
+    pub post_only: bool,
+    #[serde(default)]
+    pub reduce_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModifyOrderRequest {
+    pub qty: Option<Decimal>,
+    pub limit_price: Option<Decimal>,
+    pub trigger_price: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +91,12 @@ pub struct Order {
     pub limit_price: Option<Decimal>,
     pub trigger_price: Option<Decimal>,
     pub avg_fill_price: Option<Decimal>,
+    #[serde(default)]
+    pub time_in_force: TimeInForce,
+    #[serde(default)]
+    pub post_only: bool,
+    #[serde(default)]
+    pub reduce_only: bool,
     pub status: OrderStatus,
     pub reject_reason: Option<String>,
     pub created_at: DateTime<Utc>,

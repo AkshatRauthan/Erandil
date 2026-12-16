@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use erandil_domain::{
     AssetClass, Instrument, MarketTick, OrderType, PlaceOrderRequest, Position, ProductType, Side,
+    TimeInForce,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -28,6 +29,13 @@ pub enum RmsError {
     NoQuoteAvailable,
     #[error("feed degraded: quote is stale by {staleness_ms}ms (max {MAX_FEED_STALENESS_MS}ms)")]
     StaleFeed { staleness_ms: i64 },
+    #[error("reduce_only order rejected: requested {requested}, open opposite position {position_qty}")]
+    ReduceOnlyViolation {
+        requested: Decimal,
+        position_qty: Decimal,
+    },
+    #[error("invalid order flags: {0}")]
+    InvalidOrderFlags(&'static str),
 }
 
 pub fn compute_fee(notional: Decimal, fee_bps: Decimal) -> Decimal {
@@ -68,6 +76,45 @@ pub fn pre_trade_check(
     now: DateTime<Utc>,
 ) -> Result<Decimal, RmsError> {
     validate_lot_size(req.qty, instrument.lot_size)?;
+
+    if req.post_only {
+        if req.order_type != OrderType::Limit {
+            return Err(RmsError::InvalidOrderFlags(
+                "post_only is only supported for LIMIT orders",
+            ));
+        }
+        if matches!(req.time_in_force, TimeInForce::Ioc | TimeInForce::Fok) {
+            return Err(RmsError::InvalidOrderFlags(
+                "post_only cannot be combined with IOC or FOK",
+            ));
+        }
+    }
+
+    if matches!(req.time_in_force, TimeInForce::Ioc | TimeInForce::Fok)
+        && matches!(req.order_type, OrderType::Sl | OrderType::SlM)
+    {
+        return Err(RmsError::InvalidOrderFlags(
+            "IOC/FOK time_in_force cannot be used with stop-loss orders",
+        ));
+    }
+
+    if req.reduce_only {
+        let valid_reduction = match req.side {
+            Side::Buy => current_position_qty < Decimal::ZERO && req.qty <= current_position_qty.abs(),
+            Side::Sell => current_position_qty > Decimal::ZERO && req.qty <= current_position_qty,
+        };
+        if !valid_reduction {
+            return Err(RmsError::ReduceOnlyViolation {
+                requested: req.qty,
+                position_qty: current_position_qty,
+            });
+        }
+        let tick = latest_tick.ok_or(RmsError::NoQuoteAvailable)?;
+        if matches!(req.order_type, OrderType::Market) {
+            validate_feed_freshness(tick, now)?;
+        }
+        return Ok(Decimal::ZERO);
+    }
 
     match req.order_type {
         OrderType::Market => {}
@@ -291,6 +338,9 @@ mod tests {
             qty: dec!(0.1),
             limit_price: None,
             trigger_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
         };
         let res = pre_trade_check(
             &req,
@@ -317,6 +367,9 @@ mod tests {
             qty: dec!(0.5),
             limit_price: None,
             trigger_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
         };
         let res = pre_trade_check(
             &req,
@@ -344,5 +397,27 @@ mod tests {
         // Price drops to 40,000 -> -10,000 MTM; equity = 500 + 10000 - 10000 = 500 < 2000 maint
         let check = evaluate_liquidation(dec!(500), dec!(10000), &[(&pos, dec!(40000))], dec!(0.05));
         assert!(check.should_liquidate);
+    }
+
+    #[test]
+    fn rejects_reduce_only_without_opposite_position() {
+        let now = Utc::now();
+        let tick = sample_tick(now);
+        let req = PlaceOrderRequest {
+            account_id: Uuid::new_v4(),
+            symbol_id: SymbolId(1),
+            idempotency_key: Uuid::new_v4(),
+            side: Side::Buy,
+            order_type: OrderType::Market,
+            product_type: ProductType::Perp,
+            qty: dec!(1),
+            limit_price: None,
+            trigger_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: true,
+        };
+        let res = pre_trade_check(&req, &sample_instrument(), Some(&tick), dec!(100000), dec!(2), now);
+        assert!(matches!(res, Err(RmsError::ReduceOnlyViolation { .. })));
     }
 }

@@ -6,14 +6,14 @@ use axum::{
     },
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::{delete, get, patch, post},
+    routing::{get, patch, post},
 };
 use chrono::Utc;
 use dashmap::DashMap;
 use erandil_domain::{
-    AssetClass, Candle, Exchange, Fill, LedgerEntry, MarketTick, OptionGreeks, Order, OrderStatus,
-    OrderType, PlaceOrderRequest, Position, ProductType, Side, SymbolId, SymbolInterner,
-    TradingAccount, black_scholes_greeks, implied_volatility,
+    AssetClass, Candle, Exchange, Fill, LedgerEntry, MarketTick, ModifyOrderRequest, OptionGreeks,
+    Order, OrderStatus, OrderType, PlaceOrderRequest, Position, ProductType, Side, SymbolId,
+    SymbolInterner, TimeInForce, TradingAccount, black_scholes_greeks, implied_volatility,
 };
 use erandil_engine::{EngineEvent, ExecutionOutcome, MatchingEngine};
 use erandil_feed::{
@@ -28,14 +28,15 @@ use erandil_feed::{
 use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
     AuthTokens, CandleAggregator, SearchInstrumentRow, TotpSetupResponse, UserProfile,
-    audit_account_invariant, bulk_upsert_catalog, cache_quote_redis, cancel_order_db,
-    connect_postgres, connect_redis, create_email_otp, disable_totp, enable_totp,
-    ensure_demo_account, find_order_by_idempotency, get_account, get_instrument, get_position_qty,
-    get_user_by_id, list_accounts, list_fills, list_ledger, list_orders, list_positions,
-    login_user, query_candles, register_user, reserve_order_margin, reset_account,
-    revoke_refresh_token, rotate_refresh_token, search_instruments, seed_crypto_instruments,
-    seed_indian_instruments, seed_us_and_perp_instruments, settle_fill, setup_totp,
-    sync_interner_from_db, upsert_candles_1m, verify_email_otp, verify_jwt,
+    audit_account_invariant, bulk_upsert_catalog, cache_quote_redis, cancel_all_orders_db,
+    cancel_order_db, connect_postgres, connect_redis, create_email_otp, disable_totp, enable_totp,
+    ensure_demo_account, find_order_by_idempotency, get_account, get_instrument, get_order,
+    get_position_qty, get_user_by_id, list_accounts, list_accounts_for_user, list_fills,
+    list_ledger, list_orders, list_positions, login_user, modify_order_db, query_candles,
+    register_user, reserve_order_margin, reset_account, revoke_refresh_token,
+    rotate_refresh_token, search_instruments, seed_crypto_instruments, seed_indian_instruments,
+    seed_us_and_perp_instruments, settle_fill, setup_totp, sync_interner_from_db,
+    upsert_candles_1m, verify_email_otp, verify_jwt,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -125,6 +126,13 @@ fn default_limit() -> i64 {
 #[derive(Deserialize)]
 struct AccountFilter {
     account_id: Option<Uuid>,
+    symbol_id: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ExitPositionsBody {
+    account_id: Uuid,
+    symbol_id: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +147,12 @@ struct CreateOrderBody {
     pub qty: Decimal,
     pub limit_price: Option<Decimal>,
     pub trigger_price: Option<Decimal>,
+    #[serde(default)]
+    pub time_in_force: TimeInForce,
+    #[serde(default)]
+    pub post_only: bool,
+    #[serde(default)]
+    pub reduce_only: bool,
 }
 
 fn default_product() -> ProductType {
@@ -657,19 +671,94 @@ async fn get_option_chain(State(state): State<AppState>) -> Json<OptionChainResp
     })
 }
 
+fn optional_bearer_user_id(
+    headers: &HeaderMap,
+    jwt_secret: &str,
+) -> Result<Option<Uuid>, (StatusCode, String)> {
+    let Some(auth) = headers.get("Authorization").and_then(|v| v.to_str().ok()) else {
+        if std::env::var("ERANDIL_REQUIRE_AUTH").as_deref() == Ok("true") {
+            return Err((StatusCode::UNAUTHORIZED, "missing Bearer token".to_string()));
+        }
+        return Ok(None);
+    };
+    let token = auth
+        .strip_prefix("Bearer ")
+        .ok_or((StatusCode::UNAUTHORIZED, "invalid Authorization header".to_string()))?;
+    let claims = verify_jwt(token, jwt_secret)
+        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
+    Ok(Some(claims.sub))
+}
+
+async fn authorize_account_access(
+    state: &AppState,
+    headers: &HeaderMap,
+    account_id: Uuid,
+) -> Result<TradingAccount, (StatusCode, String)> {
+    let caller_user = optional_bearer_user_id(headers, &state.jwt_secret)?;
+    let account = get_account(&state.pool, account_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "account not found".to_string()))?;
+    if let Some(uid) = caller_user {
+        if account.user_id != uid {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "account does not belong to authenticated user".to_string(),
+            ));
+        }
+    }
+    Ok(account)
+}
+
+async fn resolve_scoped_account_id(
+    state: &AppState,
+    headers: &HeaderMap,
+    requested_account_id: Option<Uuid>,
+) -> Result<Option<Uuid>, (StatusCode, String)> {
+    let caller_user = optional_bearer_user_id(headers, &state.jwt_secret)?;
+    match (requested_account_id, caller_user) {
+        (Some(aid), Some(uid)) => {
+            let account = get_account(&state.pool, aid)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                .ok_or((StatusCode::NOT_FOUND, "account not found".to_string()))?;
+            if account.user_id != uid {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "account does not belong to authenticated user".to_string(),
+                ));
+            }
+            Ok(Some(aid))
+        }
+        (Some(aid), None) => Ok(Some(aid)),
+        (None, Some(uid)) => {
+            let accounts = list_accounts_for_user(&state.pool, uid)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Ok(accounts.first().map(|a| a.id))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
 async fn get_accounts(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<TradingAccount>>, (StatusCode, String)> {
-    list_accounts(&state.pool)
-        .await
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    match optional_bearer_user_id(&headers, &state.jwt_secret)? {
+        Some(uid) => list_accounts_for_user(&state.pool, uid).await,
+        None => list_accounts(&state.pool).await,
+    }
+    .map(Json)
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 async fn reset_account_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(account_id): Path<Uuid>,
 ) -> Result<Json<TradingAccount>, (StatusCode, String)> {
+    authorize_account_access(&state, &headers, account_id).await?;
     reset_account(&state.pool, account_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -769,6 +858,7 @@ async fn place_order(
     headers: HeaderMap,
     Json(body): Json<CreateOrderBody>,
 ) -> Result<(StatusCode, Json<Order>), (StatusCode, String)> {
+    let caller_user = optional_bearer_user_id(&headers, &state.jwt_secret)?;
     if !check_order_rate_limit(&state.order_rate_limits, body.account_id) {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
@@ -803,6 +893,15 @@ async fn place_order(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "account not found".to_string()))?;
 
+    if let Some(uid) = caller_user {
+        if account.user_id != uid {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "account does not belong to authenticated user".to_string(),
+            ));
+        }
+    }
+
     let pos_qty = get_position_qty(&state.pool, body.account_id, symbol_id, body.product_type)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -817,6 +916,9 @@ async fn place_order(
         qty: body.qty,
         limit_price: body.limit_price,
         trigger_price: body.trigger_price,
+        time_in_force: body.time_in_force,
+        post_only: body.post_only,
+        reduce_only: body.reduce_only,
     };
 
     let target_engine = if account.mode == "REPLAY_SANDBOX" {
@@ -852,6 +954,9 @@ async fn place_order(
         limit_price: body.limit_price,
         trigger_price: body.trigger_price,
         avg_fill_price: None,
+        time_in_force: body.time_in_force,
+        post_only: body.post_only,
+        reduce_only: body.reduce_only,
         status: OrderStatus::Open,
         reject_reason: None,
         created_at: now,
@@ -877,6 +982,13 @@ async fn place_order(
             metrics::counter!("erandil_fills_executed_total").increment(1);
             Ok((StatusCode::CREATED, Json(filled)))
         }
+        ExecutionOutcome::PartiallyFilled { order: partial, fill } => {
+            settle_fill(&state.pool, &partial, &fill)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            metrics::counter!("erandil_fills_executed_total").increment(1);
+            Ok((StatusCode::CREATED, Json(partial)))
+        }
         ExecutionOutcome::Opened { order: opened } => Ok((StatusCode::CREATED, Json(opened))),
         ExecutionOutcome::Rejected { reason, .. } => {
             let _ = cancel_order_db(&state.pool, order.id).await;
@@ -887,8 +999,18 @@ async fn place_order(
 
 async fn cancel_order(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(order_id): Path<Uuid>,
 ) -> Result<Json<Order>, (StatusCode, String)> {
+    let existing = get_order(&state.pool, order_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((
+            StatusCode::NOT_FOUND,
+            "open order not found or already filled".to_string(),
+        ))?;
+    authorize_account_access(&state, &headers, existing.account_id).await?;
+
     let cancelled_db = cancel_order_db(&state.pool, order_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -904,11 +1026,276 @@ async fn cancel_order(
     Ok(Json(cancelled_db))
 }
 
-async fn get_orders(
+async fn modify_order(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_id): Path<Uuid>,
+    Json(body): Json<ModifyOrderRequest>,
+) -> Result<Json<Order>, (StatusCode, String)> {
+    let existing = get_order(&state.pool, order_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "order not found".to_string()))?;
+
+    let account = authorize_account_access(&state, &headers, existing.account_id).await?;
+    if !matches!(existing.status, OrderStatus::Open | OrderStatus::PartiallyFilled) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("cannot modify order in status {:?}", existing.status),
+        ));
+    }
+
+    let new_qty = body.qty.unwrap_or(existing.qty);
+    if new_qty <= existing.filled_qty {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "modified qty must exceed filled_qty".to_string(),
+        ));
+    }
+    let new_limit = body.limit_price.or(existing.limit_price);
+    let new_trigger = body.trigger_price.or(existing.trigger_price);
+
+    let instrument = get_instrument(&state.pool, existing.symbol_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "instrument not found".to_string()))?;
+
+    let pos_qty = get_position_qty(
+        &state.pool,
+        existing.account_id,
+        existing.symbol_id,
+        existing.product_type,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let target_engine = if account.mode == "REPLAY_SANDBOX" {
+        &state.replay_engine
+    } else {
+        &state.engine
+    };
+    let latest_tick = target_engine.latest_quote(existing.symbol_id);
+
+    let remaining_qty = new_qty - existing.filled_qty;
+    let check_req = PlaceOrderRequest {
+        account_id: existing.account_id,
+        symbol_id: existing.symbol_id,
+        idempotency_key: existing.idempotency_key,
+        side: existing.side,
+        order_type: existing.order_type,
+        product_type: existing.product_type,
+        qty: remaining_qty,
+        limit_price: new_limit,
+        trigger_price: new_trigger,
+        time_in_force: existing.time_in_force,
+        post_only: existing.post_only,
+        reduce_only: existing.reduce_only,
+    };
+
+    // Pass available_cash + blocked_margin so downward/equal modifications validate;
+    // modify_order_db enforces exact delta <= available_cash under FOR UPDATE.
+    let new_reserved = pre_trade_check(
+        &check_req,
+        &instrument,
+        latest_tick.as_ref(),
+        account.available_cash + account.blocked_margin,
+        pos_qty,
+        Utc::now(),
+    )
+    .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+
+    let updated_db = modify_order_db(
+        &state.pool,
+        order_id,
+        new_qty,
+        new_limit,
+        new_trigger,
+        new_reserved,
+    )
+    .await
+    .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+
+    let outcome = target_engine
+        .modify_order(
+            existing.symbol_id,
+            order_id,
+            Some(new_qty),
+            new_limit,
+            new_trigger,
+        )
+        .await;
+
+    match outcome {
+        Some(ExecutionOutcome::Filled { order: filled, fill })
+        | Some(ExecutionOutcome::PartiallyFilled { order: filled, fill }) => {
+            settle_fill(&state.pool, &filled, &fill)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            metrics::counter!("erandil_fills_executed_total").increment(1);
+            Ok(Json(filled))
+        }
+        Some(ExecutionOutcome::Rejected { reason, .. }) => {
+            Err((StatusCode::UNPROCESSABLE_ENTITY, reason))
+        }
+        _ => Ok(Json(updated_db)),
+    }
+}
+
+async fn cancel_all_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AccountFilter>,
 ) -> Result<Json<Vec<Order>>, (StatusCode, String)> {
-    list_orders(&state.pool, q.account_id)
+    let scoped = resolve_scoped_account_id(&state, &headers, q.account_id).await?;
+    let account_id = scoped.ok_or((
+        StatusCode::BAD_REQUEST,
+        "account_id query parameter or Bearer token required".to_string(),
+    ))?;
+
+    let account = authorize_account_access(&state, &headers, account_id).await?;
+    let target_engine = if account.mode == "REPLAY_SANDBOX" {
+        &state.replay_engine
+    } else {
+        &state.engine
+    };
+
+    let cancelled = cancel_all_orders_db(&state.pool, account_id, q.symbol_id.map(|s| s as i32))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    for ord in &cancelled {
+        let _ = target_engine.cancel_order(ord.symbol_id, ord.id).await;
+    }
+
+    Ok(Json(cancelled))
+}
+
+async fn exit_positions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ExitPositionsBody>,
+) -> Result<Json<Vec<Order>>, (StatusCode, String)> {
+    let account = authorize_account_access(&state, &headers, body.account_id).await?;
+    let target_engine = if account.mode == "REPLAY_SANDBOX" {
+        &state.replay_engine
+    } else {
+        &state.engine
+    };
+
+    let positions = list_positions(&state.pool, Some(body.account_id))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut exit_orders = Vec::new();
+    for pos in positions {
+        if pos.net_qty == Decimal::ZERO {
+            continue;
+        }
+        if let Some(filter_sid) = body.symbol_id {
+            if pos.symbol_id.0 != filter_sid {
+                continue;
+            }
+        }
+        let side = if pos.net_qty > Decimal::ZERO {
+            Side::Sell
+        } else {
+            Side::Buy
+        };
+        let qty = pos.net_qty.abs();
+        let instrument = get_instrument(&state.pool, pos.symbol_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((StatusCode::NOT_FOUND, "instrument not found".to_string()))?;
+
+        let idempotency_key = Uuid::new_v4();
+        let req = PlaceOrderRequest {
+            account_id: body.account_id,
+            symbol_id: pos.symbol_id,
+            idempotency_key,
+            side,
+            order_type: OrderType::Market,
+            product_type: pos.product_type,
+            qty,
+            limit_price: None,
+            trigger_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: true,
+        };
+
+        let latest_tick = target_engine.latest_quote(pos.symbol_id);
+        let reserved = pre_trade_check(
+            &req,
+            &instrument,
+            latest_tick.as_ref(),
+            account.available_cash,
+            pos.net_qty,
+            Utc::now(),
+        )
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+
+        let now = Utc::now();
+        let order = Order {
+            id: Uuid::new_v4(),
+            account_id: body.account_id,
+            symbol_id: pos.symbol_id,
+            idempotency_key,
+            side,
+            order_type: OrderType::Market,
+            product_type: pos.product_type,
+            qty,
+            filled_qty: Decimal::ZERO,
+            limit_price: None,
+            trigger_price: None,
+            avg_fill_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: true,
+            status: OrderStatus::Open,
+            reject_reason: None,
+            created_at: now,
+            updated_at: now,
+        };
+
+        reserve_order_margin(&state.pool, &order, reserved)
+            .await
+            .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+
+        let outcome = target_engine
+            .submit_order(order.clone())
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+        match outcome {
+            ExecutionOutcome::Filled { order: filled, fill }
+            | ExecutionOutcome::PartiallyFilled { order: filled, fill } => {
+                settle_fill(&state.pool, &filled, &fill)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                metrics::counter!("erandil_fills_executed_total").increment(1);
+                exit_orders.push(filled);
+            }
+            ExecutionOutcome::Opened { order: opened } => exit_orders.push(opened),
+            ExecutionOutcome::Rejected { reason, .. } => {
+                let _ = cancel_order_db(&state.pool, order.id).await;
+                return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
+            }
+        }
+    }
+
+    Ok(Json(exit_orders))
+}
+
+async fn get_orders(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AccountFilter>,
+) -> Result<Json<Vec<Order>>, (StatusCode, String)> {
+    let scoped = resolve_scoped_account_id(&state, &headers, q.account_id).await?;
+    if q.account_id.is_none() && scoped.is_none() && optional_bearer_user_id(&headers, &state.jwt_secret)?.is_some() {
+        return Ok(Json(vec![]));
+    }
+    list_orders(&state.pool, scoped)
         .await
         .map(Json)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
@@ -916,9 +1303,14 @@ async fn get_orders(
 
 async fn get_fills(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AccountFilter>,
 ) -> Result<Json<Vec<Fill>>, (StatusCode, String)> {
-    list_fills(&state.pool, q.account_id)
+    let scoped = resolve_scoped_account_id(&state, &headers, q.account_id).await?;
+    if q.account_id.is_none() && scoped.is_none() && optional_bearer_user_id(&headers, &state.jwt_secret)?.is_some() {
+        return Ok(Json(vec![]));
+    }
+    list_fills(&state.pool, scoped)
         .await
         .map(Json)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
@@ -926,9 +1318,14 @@ async fn get_fills(
 
 async fn get_positions(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AccountFilter>,
 ) -> Result<Json<Vec<Position>>, (StatusCode, String)> {
-    list_positions(&state.pool, q.account_id)
+    let scoped = resolve_scoped_account_id(&state, &headers, q.account_id).await?;
+    if q.account_id.is_none() && scoped.is_none() && optional_bearer_user_id(&headers, &state.jwt_secret)?.is_some() {
+        return Ok(Json(vec![]));
+    }
+    list_positions(&state.pool, scoped)
         .await
         .map(Json)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
@@ -936,8 +1333,10 @@ async fn get_positions(
 
 async fn get_ledger(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(account_id): Path<Uuid>,
 ) -> Result<Json<Vec<LedgerEntry>>, (StatusCode, String)> {
+    authorize_account_access(&state, &headers, account_id).await?;
     list_ledger(&state.pool, account_id)
         .await
         .map(Json)
@@ -999,6 +1398,7 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, is_replay: bool) {
                 if let Ok(ev) = ev_res {
                     let ord = match &ev {
                         EngineEvent::OrderFilled { order, .. } => order,
+                        EngineEvent::OrderPartiallyFilled { order, .. } => order,
                         EngineEvent::OrderOpened { order } => order,
                         EngineEvent::OrderCancelled { order } => order,
                     };
@@ -1338,10 +1738,14 @@ async fn main() -> anyhow::Result<()> {
         let pool_r = pool.clone();
         tokio::spawn(async move {
             while let Ok(ev) = r_ev_rx.recv().await {
-                if let EngineEvent::OrderFilled { order, fill } = ev {
-                    if let Err(e) = settle_fill(&pool_r, &order, &fill).await {
-                        error!(order_id = %order.id, error = %e, "failed to settle replay fill");
+                match ev {
+                    EngineEvent::OrderFilled { order, fill }
+                    | EngineEvent::OrderPartiallyFilled { order, fill } => {
+                        if let Err(e) = settle_fill(&pool_r, &order, &fill).await {
+                            error!(order_id = %order.id, error = %e, "failed to settle replay fill");
+                        }
                     }
+                    _ => {}
                 }
             }
         });
@@ -1353,12 +1757,16 @@ async fn main() -> anyhow::Result<()> {
         let pool_settle = pool.clone();
         tokio::spawn(async move {
             while let Ok(ev) = ev_rx.recv().await {
-                if let EngineEvent::OrderFilled { order, fill } = ev {
-                    if let Err(e) = settle_fill(&pool_settle, &order, &fill).await {
-                        error!(order_id = %order.id, error = %e, "failed to settle resting fill");
-                    } else {
-                        metrics::counter!("erandil_fills_executed_total").increment(1);
+                match ev {
+                    EngineEvent::OrderFilled { order, fill }
+                    | EngineEvent::OrderPartiallyFilled { order, fill } => {
+                        if let Err(e) = settle_fill(&pool_settle, &order, &fill).await {
+                            error!(order_id = %order.id, error = %e, "failed to settle resting fill");
+                        } else {
+                            metrics::counter!("erandil_fills_executed_total").increment(1);
+                        }
                     }
+                    _ => {}
                 }
             }
         });
@@ -1450,10 +1858,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/accounts/{id}/reset", post(reset_account_handler))
         .route("/api/v1/replay/sessions", post(start_replay).get(list_replays))
         .route("/api/v1/replay/sessions/{id}", patch(control_replay))
-        .route("/api/v1/orders", post(place_order).get(get_orders))
-        .route("/api/v1/orders/{id}", delete(cancel_order))
+        .route("/api/v1/orders", post(place_order).get(get_orders).delete(cancel_all_orders))
+        .route("/api/v1/orders/{id}", patch(modify_order).delete(cancel_order))
         .route("/api/v1/fills", get(get_fills))
         .route("/api/v1/positions", get(get_positions))
+        .route("/api/v1/positions/exit", post(exit_positions))
         .route("/api/v1/ledger/{account_id}", get(get_ledger))
         .route("/ws/stream", get(ws_stream))
         .layer(CorsLayer::permissive())
