@@ -18,6 +18,7 @@ pub enum OrderType {
     Limit,
     Sl,
     SlM,
+    TrailingSl,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +69,12 @@ pub struct PlaceOrderRequest {
     pub post_only: bool,
     #[serde(default)]
     pub reduce_only: bool,
+    #[serde(default)]
+    pub trail_offset: Option<Decimal>,
+    #[serde(default)]
+    pub trail_is_percent: bool,
+    #[serde(default)]
+    pub disclosed_qty: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,8 +104,41 @@ pub struct Order {
     pub post_only: bool,
     #[serde(default)]
     pub reduce_only: bool,
+    #[serde(default)]
+    pub trail_offset: Option<Decimal>,
+    #[serde(default)]
+    pub trail_is_percent: bool,
+    #[serde(default)]
+    pub high_water_mark: Option<Decimal>,
+    #[serde(default)]
+    pub disclosed_qty: Option<Decimal>,
+    #[serde(default)]
+    pub parent_order_id: Option<Uuid>,
+    #[serde(default)]
+    pub oco_group_id: Option<Uuid>,
+    #[serde(default)]
+    pub leg_role: Option<String>,
     pub status: OrderStatus,
     pub reject_reason: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GttRule {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub symbol_id: SymbolId,
+    pub side: Side,
+    pub order_type: OrderType,
+    pub product_type: ProductType,
+    pub qty: Decimal,
+    pub trigger_price: Decimal,
+    pub limit_price: Option<Decimal>,
+    pub trigger_direction: String, // "ABOVE" | "BELOW"
+    pub status: String,            // "ACTIVE" | "TRIGGERED" | "CANCELLED"
+    pub triggered_order_id: Option<Uuid>,
+    pub expires_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

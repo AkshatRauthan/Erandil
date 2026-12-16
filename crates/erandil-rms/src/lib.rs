@@ -91,11 +91,22 @@ pub fn pre_trade_check(
     }
 
     if matches!(req.time_in_force, TimeInForce::Ioc | TimeInForce::Fok)
-        && matches!(req.order_type, OrderType::Sl | OrderType::SlM)
+        && matches!(
+            req.order_type,
+            OrderType::Sl | OrderType::SlM | OrderType::TrailingSl
+        )
     {
         return Err(RmsError::InvalidOrderFlags(
             "IOC/FOK time_in_force cannot be used with stop-loss orders",
         ));
+    }
+
+    if let Some(dq) = req.disclosed_qty {
+        if dq <= Decimal::ZERO || dq > req.qty || (dq % instrument.lot_size) != Decimal::ZERO {
+            return Err(RmsError::InvalidOrderFlags(
+                "disclosed_qty must be positive, <= qty, and a multiple of lot_size",
+            ));
+        }
     }
 
     if req.reduce_only {
@@ -140,6 +151,21 @@ pub fn pre_trade_check(
                 .ok_or(RmsError::MissingPrice("trigger_price"))?;
             validate_tick_size(tp, instrument.tick_size)?;
         }
+        OrderType::TrailingSl => {
+            let offset = req
+                .trail_offset
+                .ok_or(RmsError::MissingPrice("trail_offset"))?;
+            if offset <= Decimal::ZERO {
+                return Err(RmsError::InvalidOrderFlags(
+                    "trail_offset must be positive for TRAILING_SL",
+                ));
+            }
+            if req.trail_is_percent && offset > dec!(50) {
+                return Err(RmsError::InvalidOrderFlags(
+                    "percentage trail_offset must be <= 50",
+                ));
+            }
+        }
     }
 
     let tick = latest_tick.ok_or(RmsError::NoQuoteAvailable)?;
@@ -153,7 +179,9 @@ pub fn pre_trade_check(
             // Option buyers pay 100% premium upfront
             let ref_price = match req.order_type {
                 OrderType::Limit | OrderType::Sl => req.limit_price.unwrap_or(tick.ask),
-                OrderType::Market | OrderType::SlM => (tick.ask * dec!(1.01)).round_dp(8),
+                OrderType::Market | OrderType::SlM | OrderType::TrailingSl => {
+                    (tick.ask * dec!(1.01)).round_dp(8)
+                }
             };
             let notional = (req.qty * ref_price).round_dp(8);
             let est_fee = compute_fee(notional, DEFAULT_FEE_BPS);
@@ -203,7 +231,9 @@ pub fn pre_trade_check(
         (_, ProductType::Spot | ProductType::Cnc, Side::Buy) => {
             let ref_price = match req.order_type {
                 OrderType::Limit | OrderType::Sl => req.limit_price.unwrap_or(tick.ask),
-                OrderType::Market | OrderType::SlM => (tick.ask * dec!(1.01)).round_dp(8),
+                OrderType::Market | OrderType::SlM | OrderType::TrailingSl => {
+                    (tick.ask * dec!(1.01)).round_dp(8)
+                }
             };
             let notional = (req.qty * ref_price).round_dp(8);
             let est_fee = compute_fee(notional, DEFAULT_FEE_BPS);
@@ -341,6 +371,9 @@ mod tests {
             time_in_force: TimeInForce::Day,
             post_only: false,
             reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
         };
         let res = pre_trade_check(
             &req,
@@ -370,6 +403,9 @@ mod tests {
             time_in_force: TimeInForce::Day,
             post_only: false,
             reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
         };
         let res = pre_trade_check(
             &req,
@@ -416,6 +452,9 @@ mod tests {
             time_in_force: TimeInForce::Day,
             post_only: false,
             reduce_only: true,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
         };
         let res = pre_trade_check(&req, &sample_instrument(), Some(&tick), dec!(100000), dec!(2), now);
         assert!(matches!(res, Err(RmsError::ReduceOnlyViolation { .. })));

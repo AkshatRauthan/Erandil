@@ -61,6 +61,7 @@ struct SymbolBook {
     resting_sells: BTreeMap<Decimal, VecDeque<Order>>,
     sl_buys: BTreeMap<Decimal, VecDeque<Order>>,
     sl_sells: BTreeMap<Decimal, VecDeque<Order>>,
+    trailing_sls: Vec<Order>,
 }
 
 /// Sharded single-writer matching engine (zero lock contention on hot path).
@@ -512,6 +513,58 @@ fn evaluate_new_order(book: &mut SymbolBook, mut order: Order) -> ExecutionOutco
                 ExecutionOutcome::Opened { order }
             }
         }
+        OrderType::TrailingSl => {
+            let offset = order.trail_offset.unwrap_or(Decimal::ZERO);
+            if offset <= Decimal::ZERO {
+                return reject_order(order, "TRAILING_SL requires positive trail_offset");
+            }
+            let hwm = order.high_water_mark.unwrap_or(tick.ltp);
+            order.high_water_mark = Some(hwm);
+            let computed_trigger = compute_trailing_trigger(order.side, hwm, offset, order.trail_is_percent);
+            let trigger = match (order.trigger_price, order.side) {
+                (Some(existing), Side::Sell) => existing.max(computed_trigger),
+                (Some(existing), Side::Buy) => existing.min(computed_trigger),
+                (None, _) => computed_trigger,
+            };
+            order.trigger_price = Some(trigger);
+
+            let triggered = match order.side {
+                Side::Buy => tick.ltp >= trigger,
+                Side::Sell => tick.ltp <= trigger,
+            };
+            if triggered {
+                let (fillable, price) = compute_book_match(book, order.side, remaining, None, &tick);
+                if fillable <= Decimal::ZERO {
+                    return reject_order(order, "no liquidity available for triggered TRAILING_SL");
+                }
+                let (filled_order, fill) = build_fill(order, price);
+                ExecutionOutcome::Filled {
+                    order: filled_order,
+                    fill,
+                }
+            } else {
+                order.status = OrderStatus::Open;
+                book.trailing_sls.push(order.clone());
+                ExecutionOutcome::Opened { order }
+            }
+        }
+    }
+}
+
+fn compute_trailing_trigger(
+    side: Side,
+    hwm: Decimal,
+    offset: Decimal,
+    is_percent: bool,
+) -> Decimal {
+    let delta = if is_percent {
+        (hwm * offset / dec!(100)).round_dp(8)
+    } else {
+        offset
+    };
+    match side {
+        Side::Sell => (hwm - delta).max(Decimal::ZERO),
+        Side::Buy => hwm + delta,
     }
 }
 
@@ -596,6 +649,45 @@ fn process_triggers_and_resting(
             }
         }
     }
+
+    // 5. Ratchet & Trigger Trailing Stop-Loss orders
+    if !book.trailing_sls.is_empty() {
+        let mut remaining_trails = Vec::with_capacity(book.trailing_sls.len());
+        let trailing = std::mem::take(&mut book.trailing_sls);
+        for mut ord in trailing {
+            let offset = ord.trail_offset.unwrap_or(Decimal::ZERO);
+            let prev_hwm = ord.high_water_mark.unwrap_or(tick.ltp);
+            let new_hwm = match ord.side {
+                Side::Sell => prev_hwm.max(tick.ltp),
+                Side::Buy => prev_hwm.min(tick.ltp),
+            };
+            ord.high_water_mark = Some(new_hwm);
+            let candidate =
+                compute_trailing_trigger(ord.side, new_hwm, offset, ord.trail_is_percent);
+            let trigger = match (ord.trigger_price, ord.side) {
+                (Some(prev_t), Side::Sell) => prev_t.max(candidate),
+                (Some(prev_t), Side::Buy) => prev_t.min(candidate),
+                (None, _) => candidate,
+            };
+            ord.trigger_price = Some(trigger);
+
+            let triggered = match ord.side {
+                Side::Buy => tick.ltp >= trigger,
+                Side::Sell => tick.ltp <= trigger,
+            };
+            if triggered {
+                let price = compute_exec_price(ord.side, ord.qty - ord.filled_qty, tick);
+                let (filled, fill) = build_fill(ord, price);
+                let _ = events_tx.send(EngineEvent::OrderFilled {
+                    order: filled,
+                    fill,
+                });
+            } else {
+                remaining_trails.push(ord);
+            }
+        }
+        book.trailing_sls = remaining_trails;
+    }
 }
 
 fn take_resting_order(book: &mut SymbolBook, order_id: Uuid) -> Option<Order> {
@@ -619,6 +711,9 @@ fn take_resting_order(book: &mut SymbolBook, order_id: Uuid) -> Option<Order> {
                 return Some(ord);
             }
         }
+    }
+    if let Some(pos) = book.trailing_sls.iter().position(|o| o.id == order_id) {
+        return Some(book.trailing_sls.remove(pos));
     }
     None
 }
@@ -694,6 +789,13 @@ mod tests {
             time_in_force: TimeInForce::Day,
             post_only: false,
             reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            high_water_mark: None,
+            disclosed_qty: None,
+            parent_order_id: None,
+            oco_group_id: None,
+            leg_role: None,
             status: OrderStatus::PendingRms,
             reject_reason: None,
             created_at: now,
@@ -777,5 +879,40 @@ mod tests {
             }
             other => panic!("expected Filled across L2 depth, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn trailing_sl_ratchets_and_triggers() {
+        let engine = MatchingEngine::new();
+        let mut events = engine.subscribe_events();
+        engine.on_tick(mk_tick(dec!(100)));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let mut tsl = mk_order(Side::Sell, OrderType::TrailingSl, None);
+        tsl.trail_offset = Some(dec!(5)); // initial trigger = 95
+        let oid = tsl.id;
+        let out = engine.submit_order(tsl).await.unwrap();
+        assert!(matches!(out, ExecutionOutcome::Opened { .. }));
+
+        // Price rises to 115 -> trigger ratchets up to 110
+        engine.on_tick(mk_tick(dec!(115)));
+        // Price pulls back to 112 -> still above 110, should NOT trigger
+        engine.on_tick(mk_tick(dec!(112)));
+        // Price drops to 110 -> triggers and fills at bid=109!
+        engine.on_tick(mk_tick(dec!(110)));
+
+        let mut filled = false;
+        for _ in 0..8 {
+            if let Ok(Ok(EngineEvent::OrderFilled { order, fill })) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await
+            {
+                if order.id == oid {
+                    assert_eq!(fill.price, dec!(109));
+                    filled = true;
+                    break;
+                }
+            }
+        }
+        assert!(filled, "trailing SL should ratchet to 110 and trigger");
     }
 }

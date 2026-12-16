@@ -1,7 +1,7 @@
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use erandil_domain::{
-    AssetClass, Exchange, Fill, Instrument, LedgerEntry, OptionType, Order, OrderStatus, OrderType,
-    Position, ProductType, Side, SymbolId, TimeInForce, TradingAccount,
+    AssetClass, Exchange, Fill, GttRule, Instrument, LedgerEntry, OptionType, Order, OrderStatus,
+    OrderType, Position, ProductType, Side, SymbolId, TimeInForce, TradingAccount,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -45,6 +45,7 @@ fn order_type_str(t: OrderType) -> &'static str {
         OrderType::Limit => "LIMIT",
         OrderType::Sl => "SL",
         OrderType::SlM => "SL_M",
+        OrderType::TrailingSl => "TRAILING_SL",
     }
 }
 
@@ -53,6 +54,7 @@ fn parse_order_type(s: &str) -> OrderType {
         "LIMIT" => OrderType::Limit,
         "SL" => OrderType::Sl,
         "SL_M" => OrderType::SlM,
+        "TRAILING_SL" => OrderType::TrailingSl,
         _ => OrderType::Market,
     }
 }
@@ -321,6 +323,13 @@ fn row_to_order(r: &sqlx::postgres::PgRow) -> Order {
         time_in_force: parse_tif(r.try_get::<String, _>("time_in_force").as_deref().unwrap_or("DAY")),
         post_only: r.try_get::<bool, _>("post_only").unwrap_or(false),
         reduce_only: r.try_get::<bool, _>("reduce_only").unwrap_or(false),
+        trail_offset: r.try_get("trail_offset").ok().flatten(),
+        trail_is_percent: r.try_get::<bool, _>("trail_is_percent").unwrap_or(false),
+        high_water_mark: r.try_get("high_water_mark").ok().flatten(),
+        disclosed_qty: r.try_get("disclosed_qty").ok().flatten(),
+        parent_order_id: r.try_get("parent_order_id").ok().flatten(),
+        oco_group_id: r.try_get("oco_group_id").ok().flatten(),
+        leg_role: r.try_get("leg_role").ok().flatten(),
         status: parse_status(r.get("status")),
         reject_reason: r.get("reject_reason"),
         created_at: r.get("created_at"),
@@ -377,8 +386,8 @@ pub async fn reserve_order_margin(
 
     sqlx::query(
         r#"
-        INSERT INTO orders (id, account_id, symbol_id, idempotency_key, side, order_type, product_type, qty, filled_qty, limit_price, trigger_price, time_in_force, post_only, reduce_only, status, reserved_margin, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        INSERT INTO orders (id, account_id, symbol_id, idempotency_key, side, order_type, product_type, qty, filled_qty, limit_price, trigger_price, time_in_force, post_only, reduce_only, trail_offset, trail_is_percent, high_water_mark, disclosed_qty, parent_order_id, oco_group_id, leg_role, status, reserved_margin, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
         "#,
     )
     .bind(order.id)
@@ -394,6 +403,13 @@ pub async fn reserve_order_margin(
     .bind(tif_str(order.time_in_force))
     .bind(order.post_only)
     .bind(order.reduce_only)
+    .bind(order.trail_offset)
+    .bind(order.trail_is_percent)
+    .bind(order.high_water_mark)
+    .bind(order.disclosed_qty)
+    .bind(order.parent_order_id)
+    .bind(order.oco_group_id)
+    .bind(&order.leg_role)
     .bind(status_str(OrderStatus::Open))
     .bind(reserved_margin)
     .bind(order.created_at)
@@ -1033,4 +1049,141 @@ pub async fn reset_account(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Op
         blocked_margin: updated.get("blocked_margin"),
         updated_at: updated.get("updated_at"),
     }))
+}
+
+/// Cancel all sibling orders sharing an `oco_group_id` except `filled_order_id`.
+pub async fn cancel_oco_siblings_db(
+    pool: &PgPool,
+    oco_group_id: Uuid,
+    filled_order_id: Uuid,
+) -> anyhow::Result<Vec<Order>> {
+    let rows = sqlx::query(
+        "SELECT id FROM orders WHERE oco_group_id = $1 AND id <> $2 AND status IN ('OPEN', 'PARTIALLY_FILLED')",
+    )
+    .bind(oco_group_id)
+    .bind(filled_order_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut cancelled = Vec::with_capacity(rows.len());
+    for r in rows {
+        let oid: Uuid = r.get("id");
+        if let Some(ord) = cancel_order_db(pool, oid).await? {
+            cancelled.push(ord);
+        }
+    }
+    Ok(cancelled)
+}
+
+fn row_to_gtt(r: &sqlx::postgres::PgRow) -> GttRule {
+    GttRule {
+        id: r.get("id"),
+        account_id: r.get("account_id"),
+        symbol_id: SymbolId(r.get::<i32, _>("symbol_id") as u32),
+        side: parse_side(r.get("side")),
+        order_type: parse_order_type(r.get("order_type")),
+        product_type: parse_product_type(r.get("product_type")),
+        qty: r.get("qty"),
+        trigger_price: r.get("trigger_price"),
+        limit_price: r.get("limit_price"),
+        trigger_direction: r.get("trigger_direction"),
+        status: r.get("status"),
+        triggered_order_id: r.get("triggered_order_id"),
+        expires_at: r.get("expires_at"),
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
+    }
+}
+
+pub async fn create_gtt_rule(
+    pool: &PgPool,
+    account_id: Uuid,
+    symbol_id: SymbolId,
+    side: Side,
+    order_type: OrderType,
+    product_type: ProductType,
+    qty: Decimal,
+    trigger_price: Decimal,
+    limit_price: Option<Decimal>,
+    trigger_direction: &str,
+    expires_at: DateTime<Utc>,
+) -> anyhow::Result<GttRule> {
+    let row = sqlx::query(
+        r#"
+        INSERT INTO gtt_rules (account_id, symbol_id, side, order_type, product_type, qty, trigger_price, limit_price, trigger_direction, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING *
+        "#,
+    )
+    .bind(account_id)
+    .bind(symbol_id.0 as i32)
+    .bind(side_str(side))
+    .bind(order_type_str(order_type))
+    .bind(product_type_str(product_type))
+    .bind(qty)
+    .bind(trigger_price)
+    .bind(limit_price)
+    .bind(trigger_direction)
+    .bind(expires_at)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(row_to_gtt(&row))
+}
+
+pub async fn list_gtt_rules(pool: &PgPool, account_id: Option<Uuid>) -> anyhow::Result<Vec<GttRule>> {
+    let rows = match account_id {
+        Some(aid) => {
+            sqlx::query("SELECT * FROM gtt_rules WHERE account_id = $1 ORDER BY created_at DESC LIMIT 100")
+                .bind(aid)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            sqlx::query("SELECT * FROM gtt_rules ORDER BY created_at DESC LIMIT 100")
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.iter().map(row_to_gtt).collect())
+}
+
+pub async fn list_active_gtt_rules(pool: &PgPool) -> anyhow::Result<Vec<GttRule>> {
+    let rows = sqlx::query("SELECT * FROM gtt_rules WHERE status = 'ACTIVE' AND expires_at > NOW()")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.iter().map(row_to_gtt).collect())
+}
+
+pub async fn get_gtt_rule(pool: &PgPool, id: Uuid) -> anyhow::Result<Option<GttRule>> {
+    let row = sqlx::query("SELECT * FROM gtt_rules WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.as_ref().map(row_to_gtt))
+}
+
+pub async fn cancel_gtt_rule(pool: &PgPool, id: Uuid) -> anyhow::Result<Option<GttRule>> {
+    let row = sqlx::query(
+        "UPDATE gtt_rules SET status = 'CANCELLED', updated_at = NOW() WHERE id = $1 AND status = 'ACTIVE' RETURNING *",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_gtt))
+}
+
+pub async fn mark_gtt_triggered(
+    pool: &PgPool,
+    id: Uuid,
+    triggered_order_id: Option<Uuid>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE gtt_rules SET status = 'TRIGGERED', triggered_order_id = $1, updated_at = NOW() WHERE id = $2",
+    )
+    .bind(triggered_order_id)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

@@ -11,9 +11,10 @@ use axum::{
 use chrono::Utc;
 use dashmap::DashMap;
 use erandil_domain::{
-    AssetClass, Candle, Exchange, Fill, LedgerEntry, MarketTick, ModifyOrderRequest, OptionGreeks,
-    Order, OrderStatus, OrderType, PlaceOrderRequest, Position, ProductType, Side, SymbolId,
-    SymbolInterner, TimeInForce, TradingAccount, black_scholes_greeks, implied_volatility,
+    AssetClass, Candle, Exchange, Fill, GttRule, LedgerEntry, MarketTick, ModifyOrderRequest,
+    OptionGreeks, Order, OrderStatus, OrderType, PlaceOrderRequest, Position, ProductType, Side,
+    SymbolId, SymbolInterner, TimeInForce, TradingAccount, black_scholes_greeks,
+    implied_volatility,
 };
 use erandil_engine::{EngineEvent, ExecutionOutcome, MatchingEngine};
 use erandil_feed::{
@@ -29,14 +30,15 @@ use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
     AuthTokens, CandleAggregator, SearchInstrumentRow, TotpSetupResponse, UserProfile,
     audit_account_invariant, bulk_upsert_catalog, cache_quote_redis, cancel_all_orders_db,
-    cancel_order_db, connect_postgres, connect_redis, create_email_otp, disable_totp, enable_totp,
-    ensure_demo_account, find_order_by_idempotency, get_account, get_instrument, get_order,
-    get_position_qty, get_user_by_id, list_accounts, list_accounts_for_user, list_fills,
-    list_ledger, list_orders, list_positions, login_user, modify_order_db, query_candles,
-    register_user, reserve_order_margin, reset_account, revoke_refresh_token,
-    rotate_refresh_token, search_instruments, seed_crypto_instruments, seed_indian_instruments,
-    seed_us_and_perp_instruments, settle_fill, setup_totp, sync_interner_from_db,
-    upsert_candles_1m, verify_email_otp, verify_jwt,
+    cancel_gtt_rule, cancel_oco_siblings_db, cancel_order_db, connect_postgres, connect_redis,
+    create_email_otp, create_gtt_rule, disable_totp, enable_totp, ensure_demo_account,
+    find_order_by_idempotency, get_account, get_gtt_rule, get_instrument, get_order,
+    get_position_qty, get_user_by_id, list_accounts, list_accounts_for_user, list_active_gtt_rules,
+    list_fills, list_gtt_rules, list_ledger, list_orders, list_positions, login_user,
+    mark_gtt_triggered, modify_order_db, query_candles, register_user, reserve_order_margin,
+    reset_account, revoke_refresh_token, rotate_refresh_token, search_instruments,
+    seed_crypto_instruments, seed_indian_instruments, seed_us_and_perp_instruments, settle_fill,
+    setup_totp, sync_interner_from_db, upsert_candles_1m, verify_email_otp, verify_jwt,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -69,6 +71,7 @@ struct AppState {
     replay_tick_tx: broadcast::Sender<MarketTick>,
     replay_sessions: Arc<DashMap<Uuid, Arc<ReplayController>>>,
     order_rate_limits: Arc<DashMap<Uuid, RateBucket>>,
+    pending_brackets: Arc<DashMap<Uuid, (Option<Decimal>, Option<Decimal>)>>,
     feed_cmd_tx: broadcast::Sender<DynamicFeedCmd>,
     yahoo_watched: Arc<RwLock<Vec<(SymbolId, String)>>>,
     jwt_secret: String,
@@ -153,6 +156,36 @@ struct CreateOrderBody {
     pub post_only: bool,
     #[serde(default)]
     pub reduce_only: bool,
+    #[serde(default)]
+    pub trail_offset: Option<Decimal>,
+    #[serde(default)]
+    pub trail_is_percent: bool,
+    #[serde(default)]
+    pub disclosed_qty: Option<Decimal>,
+    #[serde(default)]
+    pub bracket_target_price: Option<Decimal>,
+    #[serde(default)]
+    pub bracket_sl_price: Option<Decimal>,
+}
+
+#[derive(Deserialize)]
+struct CreateGttBody {
+    pub account_id: Uuid,
+    pub symbol_id: u32,
+    pub side: Side,
+    pub order_type: OrderType,
+    #[serde(default = "default_product")]
+    pub product_type: ProductType,
+    pub qty: Decimal,
+    pub trigger_price: Decimal,
+    pub limit_price: Option<Decimal>,
+    pub trigger_direction: String, // "ABOVE" | "BELOW"
+    #[serde(default = "default_gtt_days")]
+    pub expires_in_days: i64,
+}
+
+fn default_gtt_days() -> i64 {
+    365
 }
 
 fn default_product() -> ProductType {
@@ -919,6 +952,9 @@ async fn place_order(
         time_in_force: body.time_in_force,
         post_only: body.post_only,
         reduce_only: body.reduce_only,
+        trail_offset: body.trail_offset,
+        trail_is_percent: body.trail_is_percent,
+        disclosed_qty: body.disclosed_qty,
     };
 
     let target_engine = if account.mode == "REPLAY_SANDBOX" {
@@ -940,6 +976,101 @@ async fn place_order(
         _ => (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()),
     })?;
 
+    // Iceberg / disclosed_qty auto-slicer: split into sequential slices when disclosed_qty < qty
+    if let Some(slice_size) = body.disclosed_qty {
+        if slice_size < body.qty && body.bracket_target_price.is_none() && body.bracket_sl_price.is_none() {
+            let mut remaining = body.qty;
+            let mut last_order: Option<Order> = None;
+            let mut slice_idx = 0usize;
+            while remaining > Decimal::ZERO {
+                let this_qty = remaining.min(slice_size);
+                remaining -= this_qty;
+                slice_idx += 1;
+                let now = Utc::now();
+                let slice_idemp = if slice_idx == 1 { idempotency_key } else { Uuid::new_v4() };
+                let slice_req = PlaceOrderRequest {
+                    qty: this_qty,
+                    idempotency_key: slice_idemp,
+                    disclosed_qty: None,
+                    ..req.clone()
+                };
+                let slice_account = get_account(&state.pool, body.account_id)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                    .ok_or((StatusCode::NOT_FOUND, "account not found".to_string()))?;
+                let slice_pos = get_position_qty(&state.pool, body.account_id, symbol_id, body.product_type)
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                let slice_margin = pre_trade_check(
+                    &slice_req,
+                    &instrument,
+                    target_engine.latest_quote(symbol_id).as_ref(),
+                    slice_account.available_cash,
+                    slice_pos,
+                    now,
+                )
+                .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+
+                let slice_order = Order {
+                    id: Uuid::new_v4(),
+                    account_id: body.account_id,
+                    symbol_id,
+                    idempotency_key: slice_idemp,
+                    side: body.side,
+                    order_type: body.order_type,
+                    product_type: body.product_type,
+                    qty: this_qty,
+                    filled_qty: Decimal::ZERO,
+                    limit_price: body.limit_price,
+                    trigger_price: body.trigger_price,
+                    avg_fill_price: None,
+                    time_in_force: body.time_in_force,
+                    post_only: body.post_only,
+                    reduce_only: body.reduce_only,
+                    trail_offset: body.trail_offset,
+                    trail_is_percent: body.trail_is_percent,
+                    high_water_mark: None,
+                    disclosed_qty: Some(slice_size),
+                    parent_order_id: last_order.as_ref().map(|o| o.id),
+                    oco_group_id: None,
+                    leg_role: Some(format!("ICEBERG_SLICE_{slice_idx}")),
+                    status: OrderStatus::Open,
+                    reject_reason: None,
+                    created_at: now,
+                    updated_at: now,
+                };
+                reserve_order_margin(&state.pool, &slice_order, slice_margin)
+                    .await
+                    .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+                metrics::counter!("erandil_orders_placed_total").increment(1);
+                match target_engine
+                    .submit_order(slice_order.clone())
+                    .await
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+                {
+                    ExecutionOutcome::Filled { order: filled, fill }
+                    | ExecutionOutcome::PartiallyFilled { order: filled, fill } => {
+                        settle_fill(&state.pool, &filled, &fill)
+                            .await
+                            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                        metrics::counter!("erandil_fills_executed_total").increment(1);
+                        last_order = Some(filled);
+                    }
+                    ExecutionOutcome::Opened { order: opened } => {
+                        last_order = Some(opened);
+                    }
+                    ExecutionOutcome::Rejected { reason, .. } => {
+                        let _ = cancel_order_db(&state.pool, slice_order.id).await;
+                        return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
+                    }
+                }
+            }
+            if let Some(ord) = last_order {
+                return Ok((StatusCode::CREATED, Json(ord)));
+            }
+        }
+    }
+
     let now = Utc::now();
     let order = Order {
         id: Uuid::new_v4(),
@@ -957,11 +1088,31 @@ async fn place_order(
         time_in_force: body.time_in_force,
         post_only: body.post_only,
         reduce_only: body.reduce_only,
+        trail_offset: body.trail_offset,
+        trail_is_percent: body.trail_is_percent,
+        high_water_mark: None,
+        disclosed_qty: body.disclosed_qty,
+        parent_order_id: None,
+        oco_group_id: None,
+        leg_role: if body.bracket_target_price.is_some() && body.bracket_sl_price.is_some() {
+            Some("BRACKET_ENTRY".to_string())
+        } else if body.bracket_sl_price.is_some() {
+            Some("COVER_ENTRY".to_string())
+        } else {
+            None
+        },
         status: OrderStatus::Open,
         reject_reason: None,
         created_at: now,
         updated_at: now,
     };
+
+    if body.bracket_target_price.is_some() || body.bracket_sl_price.is_some() {
+        state.pending_brackets.insert(
+            order.id,
+            (body.bracket_target_price, body.bracket_sl_price),
+        );
+    }
 
     reserve_order_margin(&state.pool, &order, reserved_margin)
         .await
@@ -980,6 +1131,9 @@ async fn place_order(
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             metrics::counter!("erandil_fills_executed_total").increment(1);
+            if let Some((_, (tgt, sl))) = state.pending_brackets.remove(&filled.id) {
+                let _ = spawn_bracket_or_cover_legs(&state.pool, target_engine, &filled, tgt, sl).await;
+            }
             Ok((StatusCode::CREATED, Json(filled)))
         }
         ExecutionOutcome::PartiallyFilled { order: partial, fill } => {
@@ -991,6 +1145,7 @@ async fn place_order(
         }
         ExecutionOutcome::Opened { order: opened } => Ok((StatusCode::CREATED, Json(opened))),
         ExecutionOutcome::Rejected { reason, .. } => {
+            state.pending_brackets.remove(&order.id);
             let _ = cancel_order_db(&state.pool, order.id).await;
             Err((StatusCode::UNPROCESSABLE_ENTITY, reason))
         }
@@ -1090,6 +1245,9 @@ async fn modify_order(
         time_in_force: existing.time_in_force,
         post_only: existing.post_only,
         reduce_only: existing.reduce_only,
+        trail_offset: existing.trail_offset,
+        trail_is_percent: existing.trail_is_percent,
+        disclosed_qty: existing.disclosed_qty,
     };
 
     // Pass available_cash + blocked_margin so downward/equal modifications validate;
@@ -1221,6 +1379,9 @@ async fn exit_positions(
             time_in_force: TimeInForce::Day,
             post_only: false,
             reduce_only: true,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
         };
 
         let latest_tick = target_engine.latest_quote(pos.symbol_id);
@@ -1251,6 +1412,13 @@ async fn exit_positions(
             time_in_force: TimeInForce::Day,
             post_only: false,
             reduce_only: true,
+            trail_offset: None,
+            trail_is_percent: false,
+            high_water_mark: None,
+            disclosed_qty: None,
+            parent_order_id: None,
+            oco_group_id: None,
+            leg_role: Some("POSITION_EXIT".to_string()),
             status: OrderStatus::Open,
             reject_reason: None,
             created_at: now,
@@ -1284,6 +1452,196 @@ async fn exit_positions(
     }
 
     Ok(Json(exit_orders))
+}
+
+async fn spawn_bracket_or_cover_legs(
+    pool: &PgPool,
+    engine: &MatchingEngine,
+    entry: &Order,
+    target_price: Option<Decimal>,
+    sl_price: Option<Decimal>,
+) -> anyhow::Result<Vec<Order>> {
+    let exit_side = match entry.side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
+    };
+    let oco_group_id = Some(Uuid::new_v4());
+    let mut spawned = Vec::new();
+    let now = Utc::now();
+
+    if let Some(tp) = target_price {
+        let leg = Order {
+            id: Uuid::new_v4(),
+            account_id: entry.account_id,
+            symbol_id: entry.symbol_id,
+            idempotency_key: Uuid::new_v4(),
+            side: exit_side,
+            order_type: OrderType::Limit,
+            product_type: entry.product_type,
+            qty: entry.qty,
+            filled_qty: Decimal::ZERO,
+            limit_price: Some(tp),
+            trigger_price: None,
+            avg_fill_price: None,
+            time_in_force: entry.time_in_force,
+            post_only: false,
+            reduce_only: true,
+            trail_offset: None,
+            trail_is_percent: false,
+            high_water_mark: None,
+            disclosed_qty: None,
+            parent_order_id: Some(entry.id),
+            oco_group_id,
+            leg_role: Some("BRACKET_TARGET".to_string()),
+            status: OrderStatus::Open,
+            reject_reason: None,
+            created_at: now,
+            updated_at: now,
+        };
+        reserve_order_margin(pool, &leg, Decimal::ZERO).await?;
+        match engine.submit_order(leg.clone()).await {
+            Ok(ExecutionOutcome::Filled { order: f, fill }) => {
+                settle_fill(pool, &f, &fill).await?;
+                spawned.push(f);
+            }
+            Ok(ExecutionOutcome::Opened { order: o }) => spawned.push(o),
+            _ => {
+                let _ = cancel_order_db(pool, leg.id).await;
+            }
+        }
+    }
+
+    if let Some(sl) = sl_price {
+        let leg = Order {
+            id: Uuid::new_v4(),
+            account_id: entry.account_id,
+            symbol_id: entry.symbol_id,
+            idempotency_key: Uuid::new_v4(),
+            side: exit_side,
+            order_type: OrderType::SlM,
+            product_type: entry.product_type,
+            qty: entry.qty,
+            filled_qty: Decimal::ZERO,
+            limit_price: None,
+            trigger_price: Some(sl),
+            avg_fill_price: None,
+            time_in_force: entry.time_in_force,
+            post_only: false,
+            reduce_only: true,
+            trail_offset: None,
+            trail_is_percent: false,
+            high_water_mark: None,
+            disclosed_qty: None,
+            parent_order_id: Some(entry.id),
+            oco_group_id,
+            leg_role: Some(if target_price.is_some() {
+                "BRACKET_SL".to_string()
+            } else {
+                "COVER_SL".to_string()
+            }),
+            status: OrderStatus::Open,
+            reject_reason: None,
+            created_at: now,
+            updated_at: now,
+        };
+        reserve_order_margin(pool, &leg, Decimal::ZERO).await?;
+        match engine.submit_order(leg.clone()).await {
+            Ok(ExecutionOutcome::Filled { order: f, fill }) => {
+                settle_fill(pool, &f, &fill).await?;
+                spawned.push(f);
+            }
+            Ok(ExecutionOutcome::Opened { order: o }) => spawned.push(o),
+            _ => {
+                let _ = cancel_order_db(pool, leg.id).await;
+            }
+        }
+    }
+
+    Ok(spawned)
+}
+
+async fn create_gtt_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateGttBody>,
+) -> Result<(StatusCode, Json<GttRule>), (StatusCode, String)> {
+    authorize_account_access(&state, &headers, body.account_id).await?;
+    let dir = body.trigger_direction.to_uppercase();
+    if dir != "ABOVE" && dir != "BELOW" {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "trigger_direction must be ABOVE or BELOW".to_string(),
+        ));
+    }
+    if !matches!(body.order_type, OrderType::Market | OrderType::Limit) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "GTT order_type must be MARKET or LIMIT".to_string(),
+        ));
+    }
+    if body.order_type == OrderType::Limit && body.limit_price.is_none() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "GTT LIMIT order requires limit_price".to_string(),
+        ));
+    }
+    let expires_at = Utc::now() + chrono::TimeDelta::days(body.expires_in_days.clamp(1, 365));
+    let rule = create_gtt_rule(
+        &state.pool,
+        body.account_id,
+        SymbolId(body.symbol_id),
+        body.side,
+        body.order_type,
+        body.product_type,
+        body.qty,
+        body.trigger_price,
+        body.limit_price,
+        &dir,
+        expires_at,
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok((StatusCode::CREATED, Json(rule)))
+}
+
+async fn list_gtt_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AccountFilter>,
+) -> Result<Json<Vec<GttRule>>, (StatusCode, String)> {
+    let scoped = resolve_scoped_account_id(&state, &headers, q.account_id).await?;
+    if q.account_id.is_none()
+        && scoped.is_none()
+        && optional_bearer_user_id(&headers, &state.jwt_secret)?.is_some()
+    {
+        return Ok(Json(vec![]));
+    }
+    list_gtt_rules(&state.pool, scoped)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn cancel_gtt_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<GttRule>, (StatusCode, String)> {
+    let existing = get_gtt_rule(&state.pool, id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "GTT rule not found".to_string()))?;
+    authorize_account_access(&state, &headers, existing.account_id).await?;
+
+    cancel_gtt_rule(&state.pool, id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .ok_or((
+            StatusCode::CONFLICT,
+            "GTT rule is not active".to_string(),
+        ))
 }
 
 async fn get_orders(
@@ -1751,10 +2109,14 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Stage 2: Async settlement listener for resting Limit/SL orders filled on subsequent ticks
+    let pending_brackets = Arc::new(DashMap::<Uuid, (Option<Decimal>, Option<Decimal>)>::new());
+
+    // Stage 2: Async settlement listener for resting Limit/SL/TrailingSL orders + OCO cancellation + Bracket leg spawn
     {
         let mut ev_rx = engine.subscribe_events();
         let pool_settle = pool.clone();
+        let engine_settle = engine.clone();
+        let pending_brackets_settle = pending_brackets.clone();
         tokio::spawn(async move {
             while let Ok(ev) = ev_rx.recv().await {
                 match ev {
@@ -1764,9 +2126,132 @@ async fn main() -> anyhow::Result<()> {
                             error!(order_id = %order.id, error = %e, "failed to settle resting fill");
                         } else {
                             metrics::counter!("erandil_fills_executed_total").increment(1);
+                            if order.status == OrderStatus::Filled {
+                                if let Some((_, (tgt, sl))) = pending_brackets_settle.remove(&order.id) {
+                                    let _ = spawn_bracket_or_cover_legs(&pool_settle, &engine_settle, &order, tgt, sl).await;
+                                }
+                                if let Some(oco_id) = order.oco_group_id {
+                                    if let Ok(cancelled) =
+                                        cancel_oco_siblings_db(&pool_settle, oco_id, order.id).await
+                                    {
+                                        for sib in cancelled {
+                                            let _ = engine_settle.cancel_order(sib.symbol_id, sib.id).await;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     _ => {}
+                }
+            }
+        });
+    }
+
+    // Stage E2: Background GTT Rule Evaluator (every 1s)
+    {
+        let pool_gtt = pool.clone();
+        let engine_gtt = engine.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticker.tick().await;
+                let Ok(rules) = list_active_gtt_rules(&pool_gtt).await else {
+                    continue;
+                };
+                for rule in rules {
+                    let Some(tick) = engine_gtt.latest_quote(rule.symbol_id) else {
+                        continue;
+                    };
+                    let hit = match rule.trigger_direction.as_str() {
+                        "ABOVE" => tick.ltp >= rule.trigger_price,
+                        "BELOW" => tick.ltp <= rule.trigger_price,
+                        _ => false,
+                    };
+                    if !hit {
+                        continue;
+                    }
+                    let Ok(Some(acc)) = get_account(&pool_gtt, rule.account_id).await else {
+                        continue;
+                    };
+                    let Ok(Some(inst)) = get_instrument(&pool_gtt, rule.symbol_id).await else {
+                        continue;
+                    };
+                    let pos_qty = get_position_qty(&pool_gtt, rule.account_id, rule.symbol_id, rule.product_type)
+                        .await
+                        .unwrap_or(Decimal::ZERO);
+                    let idemp = Uuid::new_v4();
+                    let req = PlaceOrderRequest {
+                        account_id: rule.account_id,
+                        symbol_id: rule.symbol_id,
+                        idempotency_key: idemp,
+                        side: rule.side,
+                        order_type: rule.order_type,
+                        product_type: rule.product_type,
+                        qty: rule.qty,
+                        limit_price: rule.limit_price,
+                        trigger_price: None,
+                        time_in_force: TimeInForce::Day,
+                        post_only: false,
+                        reduce_only: false,
+                        trail_offset: None,
+                        trail_is_percent: false,
+                        disclosed_qty: None,
+                    };
+                    let Ok(reserved) = pre_trade_check(
+                        &req,
+                        &inst,
+                        Some(&tick),
+                        acc.available_cash,
+                        pos_qty,
+                        Utc::now(),
+                    ) else {
+                        continue;
+                    };
+                    let now = Utc::now();
+                    let ord = Order {
+                        id: Uuid::new_v4(),
+                        account_id: rule.account_id,
+                        symbol_id: rule.symbol_id,
+                        idempotency_key: idemp,
+                        side: rule.side,
+                        order_type: rule.order_type,
+                        product_type: rule.product_type,
+                        qty: rule.qty,
+                        filled_qty: Decimal::ZERO,
+                        limit_price: rule.limit_price,
+                        trigger_price: None,
+                        avg_fill_price: None,
+                        time_in_force: TimeInForce::Day,
+                        post_only: false,
+                        reduce_only: false,
+                        trail_offset: None,
+                        trail_is_percent: false,
+                        high_water_mark: None,
+                        disclosed_qty: None,
+                        parent_order_id: None,
+                        oco_group_id: None,
+                        leg_role: Some("GTT_TRIGGERED".to_string()),
+                        status: OrderStatus::Open,
+                        reject_reason: None,
+                        created_at: now,
+                        updated_at: now,
+                    };
+                    if reserve_order_margin(&pool_gtt, &ord, reserved).await.is_ok() {
+                        match engine_gtt.submit_order(ord.clone()).await {
+                            Ok(ExecutionOutcome::Filled { order: filled, fill })
+                            | Ok(ExecutionOutcome::PartiallyFilled { order: filled, fill }) => {
+                                let _ = settle_fill(&pool_gtt, &filled, &fill).await;
+                                let _ = mark_gtt_triggered(&pool_gtt, rule.id, Some(filled.id)).await;
+                            }
+                            Ok(ExecutionOutcome::Opened { order: opened }) => {
+                                let _ = mark_gtt_triggered(&pool_gtt, rule.id, Some(opened.id)).await;
+                            }
+                            _ => {
+                                let _ = cancel_order_db(&pool_gtt, ord.id).await;
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -1826,6 +2311,7 @@ async fn main() -> anyhow::Result<()> {
         replay_tick_tx,
         replay_sessions,
         order_rate_limits: Arc::new(DashMap::new()),
+        pending_brackets,
         feed_cmd_tx,
         yahoo_watched,
         jwt_secret,
@@ -1860,6 +2346,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/replay/sessions/{id}", patch(control_replay))
         .route("/api/v1/orders", post(place_order).get(get_orders).delete(cancel_all_orders))
         .route("/api/v1/orders/{id}", patch(modify_order).delete(cancel_order))
+        .route("/api/v1/gtt", post(create_gtt_handler).get(list_gtt_handler))
+        .route("/api/v1/gtt/{id}", axum::routing::delete(cancel_gtt_handler))
         .route("/api/v1/fills", get(get_fills))
         .route("/api/v1/positions", get(get_positions))
         .route("/api/v1/positions/exit", post(exit_positions))
