@@ -87,11 +87,9 @@ impl MarketFeed for SimulatedNseFeed {
             "starting simulated NSE Equity + NIFTY Futures + Option Chain feed"
         );
 
-        let mut equities = vec![
-            ("NSE:RELIANCE", 2950.0_f64, 0.50_f64),
+        let mut equities = [("NSE:RELIANCE", 2950.0_f64, 0.50_f64),
             ("NSE:TCS", 4120.0_f64, 1.00_f64),
-            ("NSE:HDFCBANK", 1740.0_f64, 0.25_f64),
-        ];
+            ("NSE:HDFCBANK", 1740.0_f64, 0.25_f64)];
         let mut nifty_spot = 24650.0_f64;
         let strikes: Vec<i32> = (24400..=24900).step_by(50).collect();
         let mut step: u64 = 0;

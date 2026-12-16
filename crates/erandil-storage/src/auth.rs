@@ -89,11 +89,10 @@ pub fn verify_totp(secret_base32: &str, code: &str) -> bool {
     let now = Utc::now().timestamp().max(0) as u64;
     for offset in [-30_i64, 0, 30] {
         let t = (now as i64 + offset).max(0) as u64;
-        if let Ok(expected) = totp_code_at(secret_base32, t) {
-            if expected == trimmed {
+        if let Ok(expected) = totp_code_at(secret_base32, t)
+            && expected == trimmed {
                 return true;
             }
-        }
     }
     false
 }
@@ -427,11 +426,10 @@ pub async fn disable_totp(pool: &PgPool, user_id: Uuid, code: &str) -> anyhow::R
         .fetch_one(pool)
         .await?;
 
-    if let Some(sec) = secret {
-        if !verify_totp(&sec, code) {
+    if let Some(sec) = secret
+        && !verify_totp(&sec, code) {
             anyhow::bail!("invalid TOTP code");
         }
-    }
 
     let urow = sqlx::query(
         "UPDATE users SET totp_enabled = FALSE, totp_secret = NULL, updated_at = NOW() WHERE id = $1 RETURNING id, email, phone, email_verified, totp_enabled, created_at",

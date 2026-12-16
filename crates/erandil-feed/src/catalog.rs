@@ -70,18 +70,15 @@ pub async fn fetch_binance_spot_catalog() -> Result<Vec<CatalogInstrument>, Feed
                     let mut lot_size = Decimal::new(1, 5);
                     for f in s.filters {
                         if f.filter_type == "PRICE_FILTER" {
-                            if let Some(ts) = f.tick_size.and_then(|v| Decimal::from_str(&v).ok()) {
-                                if ts > Decimal::ZERO {
+                            if let Some(ts) = f.tick_size.and_then(|v| Decimal::from_str(&v).ok())
+                                && ts > Decimal::ZERO {
                                     tick_size = ts.normalize();
                                 }
-                            }
-                        } else if f.filter_type == "LOT_SIZE" {
-                            if let Some(ss) = f.step_size.and_then(|v| Decimal::from_str(&v).ok()) {
-                                if ss > Decimal::ZERO {
+                        } else if f.filter_type == "LOT_SIZE"
+                            && let Some(ss) = f.step_size.and_then(|v| Decimal::from_str(&v).ok())
+                                && ss > Decimal::ZERO {
                                     lot_size = ss.normalize();
                                 }
-                            }
-                        }
                     }
                     out.push(CatalogInstrument {
                         instrument_key: format!("BINANCE:{}", s.symbol.to_uppercase()),

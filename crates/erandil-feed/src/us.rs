@@ -227,8 +227,8 @@ impl MarketFeed for AlpacaFeed {
                                     None => std::future::pending().await,
                                 }
                             } => {
-                                if subscribed {
-                                    if let Ok(cmd) = cmd_res {
+                                if subscribed
+                                    && let Ok(cmd) = cmd_res {
                                         match cmd {
                                             DynamicFeedCmd::Subscribe { exchange: Exchange::Nasdaq | Exchange::Nyse, symbol } => {
                                                 let sym = symbol.to_uppercase();
@@ -259,7 +259,6 @@ impl MarketFeed for AlpacaFeed {
                                             _ => {}
                                         }
                                     }
-                                }
                             }
                         }
                     }
@@ -443,11 +442,9 @@ impl MarketFeed for SimulatedUsFeed {
     async fn run(&self, tx: broadcast::Sender<MarketTick>) -> Result<(), FeedError> {
         info!(feed = self.name(), "starting simulated US Equities feed (AAPL, NVDA, SPY)");
 
-        let mut equities = vec![
-            ("NASDAQ:AAPL", 228.50_f64, 0.05_f64),
+        let mut equities = [("NASDAQ:AAPL", 228.50_f64, 0.05_f64),
             ("NASDAQ:NVDA", 138.20_f64, 0.05_f64),
-            ("NYSE:SPY", 598.40_f64, 0.05_f64),
-        ];
+            ("NYSE:SPY", 598.40_f64, 0.05_f64)];
         let mut step: u64 = 0;
 
         loop {

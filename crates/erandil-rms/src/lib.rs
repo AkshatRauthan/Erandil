@@ -302,13 +302,12 @@ pub fn pre_trade_check(
         ));
     }
 
-    if let Some(dq) = req.disclosed_qty {
-        if dq <= Decimal::ZERO || dq > req.qty || (dq % instrument.lot_size) != Decimal::ZERO {
+    if let Some(dq) = req.disclosed_qty
+        && (dq <= Decimal::ZERO || dq > req.qty || (dq % instrument.lot_size) != Decimal::ZERO) {
             return Err(RmsError::InvalidOrderFlags(
                 "disclosed_qty must be positive, <= qty, and a multiple of lot_size",
             ));
         }
-    }
 
     if req.reduce_only {
         let valid_reduction = match req.side {

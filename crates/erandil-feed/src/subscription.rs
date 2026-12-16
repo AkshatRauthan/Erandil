@@ -36,12 +36,11 @@ impl DynamicSubscriptionManager {
     }
 
     pub fn release(&self, symbol_id: SymbolId) -> SubscriptionDelta {
-        if let Some(mut entry) = self.refs.get_mut(&symbol_id) {
-            if *entry > 1 {
+        if let Some(mut entry) = self.refs.get_mut(&symbol_id)
+            && *entry > 1 {
                 *entry -= 1;
                 return SubscriptionDelta::NoChange;
             }
-        }
         if self.refs.remove(&symbol_id).is_some() {
             return SubscriptionDelta::Unsubscribe(symbol_id);
         }

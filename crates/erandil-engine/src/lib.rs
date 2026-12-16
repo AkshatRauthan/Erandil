@@ -980,13 +980,11 @@ mod tests {
         for _ in 0..8 {
             if let Ok(Ok(EngineEvent::OrderFilled { order, fill })) =
                 tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await
-            {
-                if order.id == oid {
+                && order.id == oid {
                     assert_eq!(fill.price, dec!(109));
                     filled = true;
                     break;
                 }
-            }
         }
         assert!(filled, "trailing SL should ratchet to 110 and trigger");
     }

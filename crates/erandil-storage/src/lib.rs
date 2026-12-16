@@ -234,7 +234,7 @@ pub async fn bulk_upsert_catalog(
         .bind(&classes)
         .bind(&lots)
         .bind(&ticks)
-        .bind(&vec![true; chunk.len()])
+        .bind(vec![true; chunk.len()])
         .execute(pool)
         .await?;
 
