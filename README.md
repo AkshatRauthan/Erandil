@@ -2,7 +2,6 @@
 
 > An **All-Rust**, zero-GC virtual trading engine and real-time market simulator across **India (Equity, Futures & Options)**, **US (Equity & Options)**, and **Crypto (Spot & Perpetuals)** — built to mirror real broker execution infrastructure without risking real capital.
 
----
 
 ## What Erandil Is (and Very Much Is Not)
 
@@ -17,13 +16,11 @@ It **is** a production-aspiring, near-real-world trading platform built around t
 - **free-tier market-data constraints** (30-symbol US caps, 5,000-symbol India caps, daily broker token expiry, market hours) solved with a Dynamic Subscription Manager and a Historical Replay Engine;
 - **observability from Day 1** — Prometheus latency histograms, OpenTelemetry traces, stale-feed circuit breakers, and a continuous Ledger Invariant Auditor.
 
----
 
 ## The Project in One Picture
 
 ![Erandil — All-Rust Trading Engine Architecture](.dev/assets/erandil-architecture.jpg)
 
----
 
 ## Architecture at a Glance
 
@@ -39,7 +36,6 @@ It **is** a production-aspiring, near-real-world trading platform built around t
 | **Observability**       | **Prometheus + Grafana + `tracing`**                    | Real-time `us`-level latency histograms, shard queue depths, feed staleness alerts, and structured logs.                                                         |
 | **Terminal UI**         | **React + TypeScript + TradingView Lightweight Charts** | Zerodha Kite-inspired layout with watchlists, 60fps charts, live Option Chain with Greeks, and Replay controls.                                                  |
 
----
 
 ## Workspace Crates & Ownership
 
@@ -54,7 +50,6 @@ crates/
 └── erandil-api         # axum HTTP + Conflated WebSocket Gateway + Auth/JWT + Rate Limiter
 ```
 
----
 
 ## The Hard Problems Erandil Is Built to Solve
 
@@ -82,7 +77,6 @@ crates/
 - **Circuit Breakers & Invariant Auditor:** Rejects Market orders if `feed_staleness_ms > 5000ms` and continuously verifies:
   `Initial Capital + Realized PnL - Fees == Available Cash + Blocked Margin`.
 
----
 
 ## Repository Layout
 
@@ -96,7 +90,6 @@ Erandil/
 └── .dev/                       # Full architecture specs, data plans & Excalidraw diagrams
 ```
 
----
 
 ## Local Setup
 
@@ -131,7 +124,6 @@ Verify health & Prometheus metrics:
 - `GET http://localhost:8080/health`
 - `GET http://localhost:8080/metrics`
 
----
 
 ## Documentation
 
@@ -147,7 +139,6 @@ All deep-dive engineering specs live in [`.dev/`](.dev/README.md):
 - **[REST API, WebSocket & UI Blueprint](.dev/07-api-and-ws-protocol.md)** — Endpoint contracts, `/ws/stream` protocol, and Kite-style terminal layout
 - **[Security, Testing & Runbooks](.dev/08-security-deployment-and-runbooks.md)** — Argon2id/AES-256-GCM, invariant tests, and `erandil-bench` SLOs
 
----
 
 ## Development Roadmap
 
@@ -159,7 +150,6 @@ All deep-dive engineering specs live in [`.dev/`](.dev/README.md):
 - **Stage 5** — `ReplayFeed` (`1x–10x` historical NSE F&O & US session replay for 24/7 practice)
 - **Stage 6** — `erandil-bench` load testing (`10k+` ticks/sec, `5k+` WS clients, `<1ms` p99 match latency) & full React terminal polish
 
----
 
 ## A Final Note
 

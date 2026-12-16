@@ -1,8 +1,8 @@
-use crate::{FeedError, MarketFeed};
+use crate::{DynamicFeedCmd, FeedError, MarketFeed};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
-use erandil_domain::{Candle, MarketTick, SymbolId, SymbolInterner};
+use erandil_domain::{Candle, Exchange, MarketTick, SymbolId, SymbolInterner};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -18,6 +18,7 @@ pub struct BinanceFeed {
     symbols: Vec<String>,
     interner: Arc<SymbolInterner>,
     is_futures: bool,
+    cmd_tx: Option<broadcast::Sender<DynamicFeedCmd>>,
 }
 
 impl BinanceFeed {
@@ -26,7 +27,13 @@ impl BinanceFeed {
             symbols: symbols.into_iter().map(|s| s.to_lowercase()).collect(),
             interner,
             is_futures: false,
+            cmd_tx: None,
         }
+    }
+
+    pub fn with_commands(mut self, cmd_tx: broadcast::Sender<DynamicFeedCmd>) -> Self {
+        self.cmd_tx = Some(cmd_tx);
+        self
     }
 
     pub fn new_futures(symbols: Vec<String>, interner: Arc<SymbolInterner>) -> Self {
@@ -34,6 +41,7 @@ impl BinanceFeed {
             symbols: symbols.into_iter().map(|s| s.to_lowercase()).collect(),
             interner,
             is_futures: true,
+            cmd_tx: None,
         }
     }
 
@@ -97,6 +105,7 @@ impl MarketFeed for BinanceFeed {
         let suffix = if self.is_futures { "_PERP" } else { "" };
         let mut url_idx = 0usize;
         let mut backoff_secs = 1u64;
+        let mut cmd_rx = self.cmd_tx.as_ref().map(|c| c.subscribe());
 
         loop {
             let url = &urls[url_idx % urls.len()];
@@ -108,36 +117,64 @@ impl MarketFeed for BinanceFeed {
                     backoff_secs = 1;
                     let (mut write, mut read) = ws_stream.split();
 
-                    while let Some(msg) = read.next().await {
-                        match msg {
-                            Ok(Message::Text(text)) => {
-                                if let Some(tick) = parse_combined_message(
-                                    &text,
-                                    &self.interner,
-                                    &latest_quotes,
-                                    suffix,
-                                ) {
-                                    let staleness_ms =
-                                        (Utc::now() - tick.timestamp).num_milliseconds().max(0);
-                                    metrics::counter!("erandil_ticks_ingested_total", "exchange" => "BINANCE")
-                                        .increment(1);
-                                    metrics::gauge!("erandil_feed_staleness_ms", "provider" => "binance")
-                                        .set(staleness_ms as f64);
-                                    let _ = tx.send(tick);
+                    loop {
+                        tokio::select! {
+                            msg_opt = read.next() => {
+                                match msg_opt {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Some(tick) = parse_combined_message(
+                                            &text,
+                                            &self.interner,
+                                            &latest_quotes,
+                                            suffix,
+                                        ) {
+                                            let staleness_ms =
+                                                (Utc::now() - tick.timestamp).num_milliseconds().max(0);
+                                            metrics::counter!("erandil_ticks_ingested_total", "exchange" => "BINANCE")
+                                                .increment(1);
+                                            metrics::gauge!("erandil_feed_staleness_ms", "provider" => "binance")
+                                                .set(staleness_ms as f64);
+                                            let _ = tx.send(tick);
+                                        }
+                                    }
+                                    Some(Ok(Message::Ping(payload))) => {
+                                        let _ = write.send(Message::Pong(payload)).await;
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => {
+                                        warn!(feed = self.name(), "Binance closed connection; reconnecting");
+                                        break;
+                                    }
+                                    Some(Err(e)) => {
+                                        warn!(feed = self.name(), error = %e, "WebSocket read error; reconnecting");
+                                        break;
+                                    }
+                                    _ => {}
                                 }
                             }
-                            Ok(Message::Ping(payload)) => {
-                                let _ = write.send(Message::Pong(payload)).await;
+                            cmd_res = async {
+                                match cmd_rx.as_mut() {
+                                    Some(rx) => rx.recv().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => {
+                                if let Ok(cmd) = cmd_res {
+                                    let (method, sym_opt) = match cmd {
+                                        DynamicFeedCmd::Subscribe { exchange: Exchange::Binance, symbol } => ("SUBSCRIBE", Some(symbol)),
+                                        DynamicFeedCmd::Unsubscribe { exchange: Exchange::Binance, symbol } => ("UNSUBSCRIBE", Some(symbol)),
+                                        _ => ("", None),
+                                    };
+                                    if let Some(sym) = sym_opt {
+                                        let s = sym.trim_end_matches("_PERP").to_lowercase();
+                                        let payload = serde_json::json!({
+                                            "method": method,
+                                            "params": [format!("{s}@bookTicker"), format!("{s}@trade")],
+                                            "id": 1
+                                        });
+                                        info!(feed = self.name(), method, symbol = %s, "dynamic Binance WS subscription");
+                                        let _ = write.send(Message::Text(payload.to_string().into())).await;
+                                    }
+                                }
                             }
-                            Ok(Message::Close(_)) => {
-                                warn!(feed = self.name(), "Binance closed connection; reconnecting");
-                                break;
-                            }
-                            Err(e) => {
-                                warn!(feed = self.name(), error = %e, "WebSocket read error; reconnecting");
-                                break;
-                            }
-                            _ => {}
                         }
                     }
                 }

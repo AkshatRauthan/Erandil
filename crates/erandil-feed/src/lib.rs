@@ -1,12 +1,20 @@
 pub mod binance;
+pub mod catalog;
 pub mod india;
 pub mod replay;
 pub mod subscription;
 pub mod us;
+pub mod yahoo;
 
 use async_trait::async_trait;
-use erandil_domain::MarketTick;
+use erandil_domain::{Exchange, MarketTick};
 use tokio::sync::broadcast;
+
+#[derive(Debug, Clone)]
+pub enum DynamicFeedCmd {
+    Subscribe { exchange: Exchange, symbol: String },
+    Unsubscribe { exchange: Exchange, symbol: String },
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum FeedError {

@@ -11,25 +11,28 @@ use axum::{
 use chrono::Utc;
 use dashmap::DashMap;
 use erandil_domain::{
-    Candle, Fill, LedgerEntry, MarketTick, OptionGreeks, Order, OrderStatus, OrderType,
-    PlaceOrderRequest, Position, ProductType, Side, SymbolId, SymbolInterner, TradingAccount,
-    black_scholes_greeks, implied_volatility,
+    AssetClass, Candle, Exchange, Fill, LedgerEntry, MarketTick, OptionGreeks, Order, OrderStatus,
+    OrderType, PlaceOrderRequest, Position, ProductType, Side, SymbolId, SymbolInterner,
+    TradingAccount, black_scholes_greeks, implied_volatility,
 };
 use erandil_engine::{EngineEvent, ExecutionOutcome, MatchingEngine};
 use erandil_feed::{
-    MarketFeed,
+    DynamicFeedCmd, MarketFeed,
     binance::{BinanceFeed, fetch_recent_1m_klines},
+    catalog::{fetch_alpaca_us_catalog, fetch_binance_spot_catalog},
     india::SimulatedNseFeed,
     replay::{ReplayController, ReplaySessionInfo},
     us::{AlpacaConfig, AlpacaFeed, SimulatedUsFeed, fetch_alpaca_1m_bars},
+    yahoo::{fetch_yahoo_1m_candles, run_yahoo_poller, to_yahoo_symbol},
 };
 use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
-    CandleAggregator, audit_account_invariant, cache_quote_redis, cancel_order_db,
-    connect_postgres, connect_redis, ensure_demo_account, find_order_by_idempotency, get_account,
-    get_instrument, get_position_qty, list_accounts, list_fills, list_ledger, list_orders,
-    list_positions, query_candles, reserve_order_margin, reset_account, seed_crypto_instruments,
-    seed_indian_instruments, seed_us_and_perp_instruments, settle_fill, upsert_candles_1m,
+    CandleAggregator, SearchInstrumentRow, audit_account_invariant, bulk_upsert_catalog,
+    cache_quote_redis, cancel_order_db, connect_postgres, connect_redis, ensure_demo_account,
+    find_order_by_idempotency, get_account, get_instrument, get_position_qty, list_accounts,
+    list_fills, list_ledger, list_orders, list_positions, query_candles, reserve_order_margin,
+    reset_account, search_instruments, seed_crypto_instruments, seed_indian_instruments,
+    seed_us_and_perp_instruments, settle_fill, sync_interner_from_db, upsert_candles_1m,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -40,7 +43,7 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
+use tokio::sync::{RwLock, broadcast};
 use tower_http::cors::CorsLayer;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -62,6 +65,8 @@ struct AppState {
     replay_tick_tx: broadcast::Sender<MarketTick>,
     replay_sessions: Arc<DashMap<Uuid, Arc<ReplayController>>>,
     order_rate_limits: Arc<DashMap<Uuid, RateBucket>>,
+    feed_cmd_tx: broadcast::Sender<DynamicFeedCmd>,
+    yahoo_watched: Arc<RwLock<Vec<(SymbolId, String)>>>,
 }
 
 fn check_order_rate_limit(map: &DashMap<Uuid, RateBucket>, account_id: Uuid) -> bool {
@@ -189,14 +194,179 @@ async fn list_quotes(State(state): State<AppState>) -> Json<Vec<MarketTick>> {
     Json(quotes)
 }
 
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    exchange: Option<String>,
+    #[serde(default = "default_search_limit")]
+    limit: i64,
+}
+
+fn default_search_limit() -> i64 {
+    25
+}
+
+async fn search_instruments_handler(
+    State(state): State<AppState>,
+    Query(sq): Query<SearchQuery>,
+) -> Result<Json<Vec<SearchInstrumentRow>>, (StatusCode, String)> {
+    search_instruments(&state.pool, &sq.q, sq.exchange.as_deref(), sq.limit)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct ResolveSymbolBody {
+    exchange: Exchange,
+    symbol: String,
+}
+
+/// Register any Indian `.NS`/`.BO` or US/Crypto symbol on the fly so users can track it immediately.
+async fn resolve_instrument_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ResolveSymbolBody>,
+) -> Result<Json<InstrumentItem>, (StatusCode, String)> {
+    let sym = body.symbol.trim().to_uppercase();
+    let key = format!("{}:{sym}", body.exchange);
+    let asset_class = match body.exchange {
+        Exchange::Binance => AssetClass::Crypto,
+        _ => AssetClass::Equity,
+    };
+    let tick_size = if matches!(body.exchange, Exchange::Nse | Exchange::Bse) {
+        Decimal::new(5, 2)
+    } else {
+        Decimal::new(1, 2)
+    };
+
+    bulk_upsert_catalog(
+        &state.pool,
+        &state.interner,
+        &[(key.clone(), body.exchange, sym, asset_class, Decimal::ONE, tick_size)],
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let id = state
+        .interner
+        .get_id(&key)
+        .ok_or((StatusCode::INTERNAL_SERVER_ERROR, "failed to resolve symbol".to_string()))?;
+
+    Ok(Json(InstrumentItem {
+        symbol_id: id.0,
+        instrument_key: key,
+    }))
+}
+
+async fn subscribe_symbol_handler(
+    State(state): State<AppState>,
+    Path(symbol_id): Path<u32>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sid = SymbolId(symbol_id);
+    let inst = get_instrument(&state.pool, sid)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "instrument not found".to_string()))?;
+
+    match inst.exchange {
+        Exchange::Nse | Exchange::Bse => {
+            let ysym = to_yahoo_symbol(&inst.symbol, &inst.exchange.to_string());
+            let mut watched = state.yahoo_watched.write().await;
+            if !watched.iter().any(|(id, _)| *id == sid) {
+                watched.push((sid, ysym));
+            }
+        }
+        _ => {
+            let _ = state.feed_cmd_tx.send(DynamicFeedCmd::Subscribe {
+                exchange: inst.exchange,
+                symbol: inst.symbol.clone(),
+            });
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "status": "subscribed",
+        "symbol_id": symbol_id,
+        "instrument_key": inst.instrument_key
+    })))
+}
+
+async fn unsubscribe_symbol_handler(
+    State(state): State<AppState>,
+    Path(symbol_id): Path<u32>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let sid = SymbolId(symbol_id);
+    let inst = get_instrument(&state.pool, sid)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "instrument not found".to_string()))?;
+
+    match inst.exchange {
+        Exchange::Nse | Exchange::Bse => {
+            let mut watched = state.yahoo_watched.write().await;
+            watched.retain(|(id, _)| *id != sid);
+        }
+        _ => {
+            let _ = state.feed_cmd_tx.send(DynamicFeedCmd::Unsubscribe {
+                exchange: inst.exchange,
+                symbol: inst.symbol.clone(),
+            });
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "status": "unsubscribed",
+        "symbol_id": symbol_id
+    })))
+}
+
 async fn get_candles(
     State(state): State<AppState>,
     Query(q): Query<CandleQuery>,
 ) -> Result<Json<Vec<Candle>>, (StatusCode, String)> {
-    query_candles(&state.pool, SymbolId(q.symbol_id), &q.interval, q.limit)
+    let sid = SymbolId(q.symbol_id);
+    let mut candles = query_candles(&state.pool, sid, &q.interval, q.limit)
         .await
-        .map(Json)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // On-demand historical backfill when TimescaleDB has no bars for this symbol yet
+    if candles.is_empty() {
+        if let Ok(Some(inst)) = get_instrument(&state.pool, sid).await {
+            let fetched = match inst.exchange {
+                Exchange::Binance => {
+                    let sym = inst.symbol.trim_end_matches("_PERP");
+                    fetch_recent_1m_klines(sym, sid, 200).await.ok()
+                }
+                Exchange::Nasdaq | Exchange::Nyse => {
+                    if let Some(cfg) = AlpacaConfig::from_env() {
+                        fetch_alpaca_1m_bars(&cfg, &[inst.symbol.as_str()], &state.interner, 200)
+                            .await
+                            .ok()
+                    } else {
+                        None
+                    }
+                }
+                Exchange::Nse | Exchange::Bse => {
+                    let ysym = to_yahoo_symbol(&inst.symbol, &inst.exchange.to_string());
+                    fetch_yahoo_1m_candles(&ysym, sid).await.ok().map(|(c, _)| c)
+                }
+                _ => None,
+            };
+
+            if let Some(bars) = fetched {
+                if !bars.is_empty() {
+                    let _ = upsert_candles_1m(&state.pool, &bars).await;
+                    candles = query_candles(&state.pool, sid, &q.interval, q.limit)
+                        .await
+                        .unwrap_or(bars);
+                }
+            }
+        }
+    }
+
+    Ok(Json(candles))
 }
 
 #[derive(Serialize)]
@@ -702,11 +872,16 @@ async fn main() -> anyhow::Result<()> {
     info!(account_id = %demo_acc.id, cash = %demo_acc.available_cash, "paper trading account ready");
 
     let interner = Arc::new(SymbolInterner::new());
+    let synced_count = sync_interner_from_db(&pool, &interner).await?;
+    info!(count = synced_count, "synced SymbolInterner from Postgres");
+
     let engine = Arc::new(MatchingEngine::new());
     let replay_engine = Arc::new(MatchingEngine::new());
     let candle_agg = Arc::new(CandleAggregator::new());
     let (tick_tx, _) = broadcast::channel::<MarketTick>(4096);
     let (replay_tick_tx, _) = broadcast::channel::<MarketTick>(4096);
+    let (feed_cmd_tx, _) = broadcast::channel::<DynamicFeedCmd>(512);
+    let yahoo_watched = Arc::new(RwLock::new(Vec::<(SymbolId, String)>::new()));
     let replay_sessions = Arc::new(DashMap::new());
 
     let default_symbols = ["btcusdt", "ethusdt", "solusdt", "bnbusdt"];
@@ -718,6 +893,73 @@ async fn main() -> anyhow::Result<()> {
 
     let us_perp_count = seed_us_and_perp_instruments(&pool, &interner).await?;
     info!(count = us_perp_count, "seeded US Equities & Crypto Perpetuals");
+
+    // Background Full Catalog Sync: all Binance USDT pairs + all Alpaca US Equities (concurrent)
+    {
+        let pool_cat = pool.clone();
+        let interner_cat = interner.clone();
+        tokio::spawn(async move {
+            let pool_b = pool_cat.clone();
+            let interner_b = interner_cat.clone();
+            let binance_task = tokio::spawn(async move {
+                match fetch_binance_spot_catalog().await {
+                    Ok(binance_items) => {
+                        let rows: Vec<_> = binance_items
+                            .into_iter()
+                            .map(|c| {
+                                (
+                                    c.instrument_key,
+                                    c.exchange,
+                                    c.symbol,
+                                    c.asset_class,
+                                    c.lot_size,
+                                    c.tick_size,
+                                )
+                            })
+                            .collect();
+                        let total = rows.len();
+                        match bulk_upsert_catalog(&pool_b, &interner_b, &rows).await {
+                            Ok(inserted) => info!(total, inserted, "synced Binance Spot full catalog"),
+                            Err(e) => warn!(error = %e, "Binance catalog upsert failed"),
+                        }
+                    }
+                    Err(e) => warn!(error = %e, "fetch_binance_spot_catalog failed"),
+                }
+            });
+
+            let alpaca_task = tokio::spawn(async move {
+                if let Some(cfg) = AlpacaConfig::from_env() {
+                    match fetch_alpaca_us_catalog(&cfg).await {
+                        Ok(us_items) => {
+                            let rows: Vec<_> = us_items
+                                .into_iter()
+                                .map(|c| {
+                                    (
+                                        c.instrument_key,
+                                        c.exchange,
+                                        c.symbol,
+                                        c.asset_class,
+                                        c.lot_size,
+                                        c.tick_size,
+                                    )
+                                })
+                                .collect();
+                            let total = rows.len();
+                            match bulk_upsert_catalog(&pool_cat, &interner_cat, &rows).await {
+                                Ok(inserted) => {
+                                    info!(total, inserted, "synced Alpaca US Equities full catalog")
+                                }
+                                Err(e) => warn!(error = %e, "Alpaca catalog upsert failed"),
+                            }
+                        }
+                        Err(e) => warn!(error = %e, "fetch_alpaca_us_catalog failed"),
+                    }
+                }
+            });
+
+            let _ = tokio::join!(binance_task, alpaca_task);
+        });
+    }
 
     // Stage 1: Background historical 1m kline backfill into TimescaleDB
     {
@@ -741,17 +983,28 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Stage 1: Live 24/7 Binance public WebSocket feed
+    // Stage 1: Live 24/7 Binance public WebSocket feed (with dynamic subscribe/unsubscribe)
     {
         let feed = BinanceFeed::new(
             default_symbols.iter().map(|s| s.to_string()).collect(),
             interner.clone(),
-        );
+        )
+        .with_commands(feed_cmd_tx.clone());
         let tx = tick_tx.clone();
         tokio::spawn(async move {
             if let Err(e) = feed.run(tx).await {
                 error!(error = %e, "BinanceFeed exited");
             }
+        });
+    }
+
+    // Zero-key Yahoo Finance .NS/.BO on-demand poller
+    {
+        let watched_ref = yahoo_watched.clone();
+        let interner_ref = interner.clone();
+        let tx = tick_tx.clone();
+        tokio::spawn(async move {
+            run_yahoo_poller(watched_ref, interner_ref, tx).await;
         });
     }
 
@@ -804,7 +1057,8 @@ async fn main() -> anyhow::Result<()> {
                 alpaca_cfg,
                 vec!["AAPL".to_string(), "NVDA".to_string(), "SPY".to_string()],
                 interner.clone(),
-            );
+            )
+            .with_commands(feed_cmd_tx.clone());
             let tx_us = tick_tx.clone();
             tokio::spawn(async move {
                 if let Err(e) = alpaca_feed.run(tx_us).await {
@@ -822,7 +1076,7 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // Hot-path tick dispatcher: Engine + CandleAggregator + Redis L1 cache
+    // Hot-path tick dispatcher: Engine + CandleAggregator (zero network I/O on hot path)
     {
         let mut rx = tick_tx.subscribe();
         let engine_ref = engine.clone();
@@ -832,15 +1086,29 @@ async fn main() -> anyhow::Result<()> {
                 match rx.recv().await {
                     Ok(tick) => {
                         agg_ref.on_tick(&tick);
-                        engine_ref.on_tick(tick.clone());
-                        if let Err(e) = cache_quote_redis(&mut redis_conn, &tick).await {
-                            warn!(error = %e, "redis quote cache error");
-                        }
+                        engine_ref.on_tick(tick);
                     }
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         warn!(skipped, "engine dispatcher lagged on tick broadcast");
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    // Async Redis L1 quote cache writer (decoupled from engine hot path)
+    {
+        let engine_redis = engine.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(250));
+            loop {
+                ticker.tick().await;
+                for tick in engine_redis.all_quotes() {
+                    if let Err(e) = cache_quote_redis(&mut redis_conn, &tick).await {
+                        warn!(error = %e, "redis quote cache error");
+                        break;
+                    }
                 }
             }
         });
@@ -937,12 +1205,20 @@ async fn main() -> anyhow::Result<()> {
         replay_tick_tx,
         replay_sessions,
         order_rate_limits: Arc::new(DashMap::new()),
+        feed_cmd_tx,
+        yahoo_watched,
     };
 
     let app = Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics_endpoint))
         .route("/api/v1/instruments", get(list_instruments))
+        .route("/api/v1/instruments/search", get(search_instruments_handler))
+        .route("/api/v1/instruments/resolve", post(resolve_instrument_handler))
+        .route(
+            "/api/v1/symbols/{symbol_id}/subscribe",
+            post(subscribe_symbol_handler).delete(unsubscribe_symbol_handler),
+        )
         .route("/api/v1/quotes", get(list_quotes))
         .route("/api/v1/candles", get(get_candles))
         .route("/api/v1/option-chain", get(get_option_chain))

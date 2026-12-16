@@ -1,8 +1,11 @@
-use crate::{FeedError, MarketFeed, subscription::DynamicSubscriptionManager};
+use crate::{
+    DynamicFeedCmd, FeedError, MarketFeed,
+    subscription::{DynamicSubscriptionManager, SubscriptionDelta},
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
-use erandil_domain::{Candle, MarketTick, SymbolId, SymbolInterner};
+use erandil_domain::{Candle, Exchange, MarketTick, SymbolId, SymbolInterner};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -47,6 +50,7 @@ pub struct AlpacaFeed {
     symbols: Vec<String>,
     interner: Arc<SymbolInterner>,
     sub_mgr: DynamicSubscriptionManager,
+    cmd_tx: Option<broadcast::Sender<DynamicFeedCmd>>,
 }
 
 impl AlpacaFeed {
@@ -70,7 +74,13 @@ impl AlpacaFeed {
             symbols: filtered,
             interner,
             sub_mgr,
+            cmd_tx: None,
         }
+    }
+
+    pub fn with_commands(mut self, cmd_tx: broadcast::Sender<DynamicFeedCmd>) -> Self {
+        self.cmd_tx = Some(cmd_tx);
+        self
     }
 
     pub fn active_symbol_count(&self) -> usize {
@@ -105,6 +115,7 @@ impl MarketFeed for AlpacaFeed {
         let url = "wss://stream.data.alpaca.markets/v2/iex";
         let latest_quotes: DashMap<SymbolId, MarketTick> = DashMap::new();
         let mut backoff_secs = 1u64;
+        let mut cmd_rx = self.cmd_tx.as_ref().map(|c| c.subscribe());
 
         loop {
             info!(
@@ -135,58 +146,114 @@ impl MarketFeed for AlpacaFeed {
 
                     let mut subscribed = false;
 
-                    while let Some(msg) = read.next().await {
-                        match msg {
-                            Ok(Message::Text(text)) => {
-                                if let Ok(items) = serde_json::from_str::<Vec<AlpacaWsItem>>(&text) {
-                                    for item in items {
-                                        match item.msg_type.as_str() {
-                                            "success" => {
-                                                if item.msg.as_deref() == Some("authenticated")
-                                                    && !subscribed
-                                                {
-                                                    info!(
-                                                        feed = self.name(),
-                                                        "authenticated with Alpaca IEX WS"
-                                                    );
-                                                    let sub = serde_json::json!({
-                                                        "action": "subscribe",
-                                                        "trades": self.symbols,
-                                                        "quotes": self.symbols,
-                                                    });
-                                                    let _ = write
-                                                        .send(Message::Text(sub.to_string().into()))
-                                                        .await;
-                                                    subscribed = true;
+                    loop {
+                        tokio::select! {
+                            msg_opt = read.next() => {
+                                match msg_opt {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Ok(items) = serde_json::from_str::<Vec<AlpacaWsItem>>(&text) {
+                                            for item in items {
+                                                match item.msg_type.as_str() {
+                                                    "success" => {
+                                                        if item.msg.as_deref() == Some("authenticated")
+                                                            && !subscribed
+                                                        {
+                                                            info!(
+                                                                feed = self.name(),
+                                                                "authenticated with Alpaca IEX WS"
+                                                            );
+                                                            let sub = serde_json::json!({
+                                                                "action": "subscribe",
+                                                                "trades": self.symbols,
+                                                                "quotes": self.symbols,
+                                                            });
+                                                            let _ = write
+                                                                .send(Message::Text(sub.to_string().into()))
+                                                                .await;
+                                                            subscribed = true;
+                                                        }
+                                                    }
+                                                    "error" => {
+                                                        warn!(
+                                                            feed = self.name(),
+                                                            msg = ?item.msg,
+                                                            "Alpaca WS error message"
+                                                        );
+                                                    }
+                                                    "t" | "q" => {
+                                                        if let Some(tick) = parse_alpaca_item(
+                                                            &item,
+                                                            &self.interner,
+                                                            &latest_quotes,
+                                                        ) {
+                                                            let staleness = (Utc::now() - tick.timestamp)
+                                                                .num_milliseconds()
+                                                                .max(0);
+                                                            metrics::counter!(
+                                                                "erandil_ticks_ingested_total",
+                                                                "exchange" => "ALPACA_IEX"
+                                                            )
+                                                            .increment(1);
+                                                            metrics::gauge!(
+                                                                "erandil_feed_staleness_ms",
+                                                                "provider" => "alpaca"
+                                                            )
+                                                            .set(staleness as f64);
+                                                            let _ = tx.send(tick);
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
                                             }
-                                            "error" => {
-                                                warn!(
-                                                    feed = self.name(),
-                                                    msg = ?item.msg,
-                                                    "Alpaca WS error message"
-                                                );
+                                        }
+                                    }
+                                    Some(Ok(Message::Ping(p))) => {
+                                        let _ = write.send(Message::Pong(p)).await;
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => {
+                                        warn!(feed = self.name(), "Alpaca closed WS; reconnecting");
+                                        break;
+                                    }
+                                    Some(Err(e)) => {
+                                        warn!(feed = self.name(), error = %e, "Alpaca WS read error");
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            cmd_res = async {
+                                match cmd_rx.as_mut() {
+                                    Some(rx) => rx.recv().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => {
+                                if subscribed {
+                                    if let Ok(cmd) = cmd_res {
+                                        match cmd {
+                                            DynamicFeedCmd::Subscribe { exchange: Exchange::Nasdaq | Exchange::Nyse, symbol } => {
+                                                let sym = symbol.to_uppercase();
+                                                let id = self.interner.intern(&instrument_key_for_us(&sym));
+                                                if matches!(self.sub_mgr.acquire(id), Some(SubscriptionDelta::Subscribe(_))) {
+                                                    let payload = serde_json::json!({
+                                                        "action": "subscribe",
+                                                        "trades": [&sym],
+                                                        "quotes": [&sym],
+                                                    });
+                                                    info!(feed = self.name(), symbol = %sym, active = self.sub_mgr.active_count(), "dynamic Alpaca IEX subscribe");
+                                                    let _ = write.send(Message::Text(payload.to_string().into())).await;
+                                                }
                                             }
-                                            "t" | "q" => {
-                                                if let Some(tick) = parse_alpaca_item(
-                                                    &item,
-                                                    &self.interner,
-                                                    &latest_quotes,
-                                                ) {
-                                                    let staleness = (Utc::now() - tick.timestamp)
-                                                        .num_milliseconds()
-                                                        .max(0);
-                                                    metrics::counter!(
-                                                        "erandil_ticks_ingested_total",
-                                                        "exchange" => "ALPACA_IEX"
-                                                    )
-                                                    .increment(1);
-                                                    metrics::gauge!(
-                                                        "erandil_feed_staleness_ms",
-                                                        "provider" => "alpaca"
-                                                    )
-                                                    .set(staleness as f64);
-                                                    let _ = tx.send(tick);
+                                            DynamicFeedCmd::Unsubscribe { exchange: Exchange::Nasdaq | Exchange::Nyse, symbol } => {
+                                                let sym = symbol.to_uppercase();
+                                                let id = self.interner.intern(&instrument_key_for_us(&sym));
+                                                if self.sub_mgr.release(id) == SubscriptionDelta::Unsubscribe(id) {
+                                                    let payload = serde_json::json!({
+                                                        "action": "unsubscribe",
+                                                        "trades": [&sym],
+                                                        "quotes": [&sym],
+                                                    });
+                                                    info!(feed = self.name(), symbol = %sym, "dynamic Alpaca IEX unsubscribe");
+                                                    let _ = write.send(Message::Text(payload.to_string().into())).await;
                                                 }
                                             }
                                             _ => {}
@@ -194,18 +261,6 @@ impl MarketFeed for AlpacaFeed {
                                     }
                                 }
                             }
-                            Ok(Message::Ping(p)) => {
-                                let _ = write.send(Message::Pong(p)).await;
-                            }
-                            Ok(Message::Close(_)) => {
-                                warn!(feed = self.name(), "Alpaca closed WS; reconnecting");
-                                break;
-                            }
-                            Err(e) => {
-                                warn!(feed = self.name(), error = %e, "Alpaca WS read error");
-                                break;
-                            }
-                            _ => {}
                         }
                     }
                 }

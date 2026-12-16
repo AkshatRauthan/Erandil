@@ -4,7 +4,7 @@ pub mod ledger;
 pub use candle_builder::CandleAggregator;
 pub use ledger::*;
 use chrono::{DateTime, Utc};
-use erandil_domain::{Candle, MarketTick, SymbolId, SymbolInterner};
+use erandil_domain::{AssetClass, Candle, Exchange, MarketTick, SymbolId, SymbolInterner};
 use redis::AsyncCommands;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row, postgres::PgPoolOptions};
@@ -154,6 +154,154 @@ pub async fn seed_indian_instruments(
     }
 
     Ok(count)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SearchInstrumentRow {
+    pub symbol_id: u32,
+    pub instrument_key: String,
+    pub exchange: String,
+    pub symbol: String,
+    pub asset_class: String,
+    pub lot_size: Decimal,
+    pub tick_size: Decimal,
+}
+
+/// Load all existing `symbol_id <-> instrument_key` mappings from Postgres into `SymbolInterner`
+/// so newly interned catalog instruments never collide with existing IDs.
+pub async fn sync_interner_from_db(pool: &PgPool, interner: &SymbolInterner) -> anyhow::Result<usize> {
+    let rows = sqlx::query("SELECT symbol_id, instrument_key FROM instruments")
+        .fetch_all(pool)
+        .await?;
+    let count = rows.len();
+    for r in rows {
+        let id: i32 = r.get("symbol_id");
+        let key: String = r.get("instrument_key");
+        interner.register(&key, SymbolId(id as u32));
+    }
+    Ok(count)
+}
+
+/// Bulk upsert catalog instruments (Binance / Alpaca / NSE) using UNNEST.
+pub async fn bulk_upsert_catalog(
+    pool: &PgPool,
+    interner: &SymbolInterner,
+    items: &[(String, Exchange, String, AssetClass, Decimal, Decimal)],
+) -> anyhow::Result<usize> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+
+    let mut inserted_total = 0usize;
+    for chunk in items.chunks(1000) {
+        let mut ids = Vec::with_capacity(chunk.len());
+        let mut keys = Vec::with_capacity(chunk.len());
+        let mut exchs = Vec::with_capacity(chunk.len());
+        let mut syms = Vec::with_capacity(chunk.len());
+        let mut classes = Vec::with_capacity(chunk.len());
+        let mut lots = Vec::with_capacity(chunk.len());
+        let mut ticks = Vec::with_capacity(chunk.len());
+
+        for (key, exch, sym, asset_class, lot, tick) in chunk {
+            let sid = interner.intern(key);
+            ids.push(sid.0 as i32);
+            keys.push(key.clone());
+            exchs.push(exch.to_string());
+            syms.push(sym.clone());
+            classes.push(match asset_class {
+                AssetClass::Equity => "EQUITY".to_string(),
+                AssetClass::Future => "FUTURE".to_string(),
+                AssetClass::Option => "OPTION".to_string(),
+                AssetClass::Crypto => "CRYPTO".to_string(),
+            });
+            lots.push(*lot);
+            ticks.push(*tick);
+        }
+
+        let res = sqlx::query(
+            r#"
+            INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, is_active)
+            SELECT * FROM UNNEST($1::int4[], $2::text[], $3::text[], $4::text[], $5::text[], $6::numeric[], $7::numeric[], $8::bool[])
+            ON CONFLICT (instrument_key) DO NOTHING
+            "#,
+        )
+        .bind(&ids)
+        .bind(&keys)
+        .bind(&exchs)
+        .bind(&syms)
+        .bind(&classes)
+        .bind(&lots)
+        .bind(&ticks)
+        .bind(&vec![true; chunk.len()])
+        .execute(pool)
+        .await?;
+
+        inserted_total += res.rows_affected() as usize;
+    }
+
+    // Re-sync authoritative IDs in case any key already existed with an earlier ID
+    sync_interner_from_db(pool, interner).await?;
+    Ok(inserted_total)
+}
+
+/// Fast prefix/substring instrument search across all synced catalogs.
+pub async fn search_instruments(
+    pool: &PgPool,
+    q: &str,
+    exchange: Option<&str>,
+    limit: i64,
+) -> anyhow::Result<Vec<SearchInstrumentRow>> {
+    let pattern = format!("%{}%", q.trim().to_uppercase());
+    let limit = limit.clamp(1, 100);
+
+    let rows = match exchange.filter(|e| !e.is_empty()) {
+        Some(exch) => {
+            sqlx::query(
+                r#"
+                SELECT symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size
+                FROM instruments
+                WHERE is_active = TRUE AND exchange = $1 AND (symbol ILIKE $2 OR instrument_key ILIKE $2)
+                ORDER BY (CASE WHEN symbol = $3 THEN 0 ELSE 1 END), symbol ASC
+                LIMIT $4
+                "#,
+            )
+            .bind(exch.to_uppercase())
+            .bind(&pattern)
+            .bind(q.trim().to_uppercase())
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                r#"
+                SELECT symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size
+                FROM instruments
+                WHERE is_active = TRUE AND (symbol ILIKE $1 OR instrument_key ILIKE $1)
+                ORDER BY (CASE WHEN symbol = $2 THEN 0 ELSE 1 END), symbol ASC
+                LIMIT $3
+                "#,
+            )
+            .bind(&pattern)
+            .bind(q.trim().to_uppercase())
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+        }
+    };
+
+    Ok(rows
+        .into_iter()
+        .map(|r| SearchInstrumentRow {
+            symbol_id: r.get::<i32, _>("symbol_id") as u32,
+            instrument_key: r.get("instrument_key"),
+            exchange: r.get("exchange"),
+            symbol: r.get("symbol"),
+            asset_class: r.get("asset_class"),
+            lot_size: r.get("lot_size"),
+            tick_size: r.get("tick_size"),
+        })
+        .collect())
 }
 
 /// Seed US Equities (`NASDAQ:AAPL`, `NASDAQ:NVDA`, `NYSE:SPY`) and Crypto Perpetuals (`BTCUSDT_PERP`, `ETHUSDT_PERP`).
