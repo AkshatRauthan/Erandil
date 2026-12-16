@@ -34,8 +34,8 @@ use erandil_storage::{
     cancel_oco_siblings_db, cancel_order_db, connect_postgres, connect_redis, create_email_otp,
     create_gtt_rule, disable_totp, enable_totp, ensure_demo_account, find_order_by_idempotency,
     get_account, get_gtt_rule, get_instrument, get_order, get_position_qty, get_user_by_id,
-    list_accounts, list_accounts_for_user, list_active_gtt_rules, list_fills, list_gtt_rules,
-    list_ledger, list_orders, list_positions, list_positions_with_instruments, login_user,
+    list_accounts, list_accounts_for_user, list_active_gtt_rules, list_all_open_orders,
+    list_fills, list_gtt_rules, list_ledger, list_orders, list_positions, list_positions_with_instruments, login_user,
     mark_gtt_triggered, modify_order_db, query_candles, register_user, reserve_order_margin,
     reset_account, revoke_refresh_token, rotate_refresh_token, search_instruments,
     seed_crypto_instruments, seed_indian_instruments, seed_us_and_perp_instruments,
@@ -1313,7 +1313,7 @@ async fn modify_order(
     )
     .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
 
-    let updated_db = modify_order_db(
+    let (updated_db, old_reserved) = modify_order_db(
         &state.pool,
         order_id,
         new_qty,
@@ -1344,6 +1344,16 @@ async fn modify_order(
             Ok(Json(filled))
         }
         Some(ExecutionOutcome::Rejected { reason, .. }) => {
+            // Compensating rollback: restore original DB order fields & reserved margin
+            let _ = modify_order_db(
+                &state.pool,
+                order_id,
+                existing.qty,
+                existing.limit_price,
+                existing.trigger_price,
+                old_reserved,
+            )
+            .await;
             Err((StatusCode::UNPROCESSABLE_ENTITY, reason))
         }
         _ => Ok(Json(updated_db)),
@@ -1651,6 +1661,78 @@ async fn execute_basket_order(
         &state.engine
     };
 
+    // Pre-flight validation pass across ALL legs before submitting any leg
+    let mut sim_cash = account.available_cash;
+    let mut sim_positions = list_positions_with_instruments(&state.pool, body.account_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    for leg in &legs {
+        let symbol_id = SymbolId(leg.symbol_id);
+        let instrument = get_instrument(&state.pool, symbol_id)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .ok_or((StatusCode::NOT_FOUND, format!("instrument {} not found", leg.symbol_id)))?;
+        target_engine.register_instrument(symbol_id, instrument.exchange, instrument.asset_class);
+        let tick = target_engine.latest_quote(symbol_id);
+        let pos_qty = sim_positions
+            .iter()
+            .find(|(p, _)| p.symbol_id == symbol_id && p.product_type == leg.product_type)
+            .map(|(p, _)| p.net_qty)
+            .unwrap_or(Decimal::ZERO);
+        let pre_req = PlaceOrderRequest {
+            account_id: body.account_id,
+            symbol_id,
+            idempotency_key: Uuid::new_v4(),
+            side: leg.side,
+            order_type: leg.order_type,
+            product_type: leg.product_type,
+            qty: leg.qty,
+            limit_price: leg.limit_price,
+            trigger_price: leg.trigger_price,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
+        };
+        let (est_margin, _) = pre_trade_check_with_hedges(
+            &pre_req,
+            &instrument,
+            tick.as_ref(),
+            sim_cash,
+            pos_qty,
+            &sim_positions,
+            Utc::now(),
+        )
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("basket pre-flight failed: {e}")))?;
+        sim_cash -= est_margin;
+        let signed_qty = match leg.side {
+            Side::Buy => leg.qty,
+            Side::Sell => -leg.qty,
+        };
+        if let Some((existing_pos, _)) = sim_positions
+            .iter_mut()
+            .find(|(p, _)| p.symbol_id == symbol_id && p.product_type == leg.product_type)
+        {
+            existing_pos.net_qty += signed_qty;
+        } else {
+            sim_positions.push((
+                Position {
+                    account_id: body.account_id,
+                    symbol_id,
+                    product_type: leg.product_type,
+                    net_qty: signed_qty,
+                    avg_entry_price: tick.as_ref().map(|t| t.ltp).unwrap_or(Decimal::ZERO),
+                    realized_pnl: Decimal::ZERO,
+                    blocked_margin: Decimal::ZERO,
+                    updated_at: Utc::now(),
+                },
+                instrument,
+            ));
+        }
+    }
+
     let mut executed_legs = Vec::with_capacity(legs.len());
     let mut hedge_margin_relief_applied = false;
 
@@ -1755,6 +1837,41 @@ async fn execute_basket_order(
             ExecutionOutcome::Opened { order: opened } => executed_legs.push(opened),
             ExecutionOutcome::Rejected { reason, .. } => {
                 let _ = cancel_order_db(&state.pool, order.id).await;
+                // Compensating unwind for any already-executed legs in this basket
+                for prev in executed_legs.iter().rev() {
+                    if prev.status == OrderStatus::Open {
+                        let _ = cancel_order_db(&state.pool, prev.id).await;
+                        let _ = target_engine.cancel_order(prev.symbol_id, prev.id).await;
+                    } else if prev.filled_qty > Decimal::ZERO {
+                        if let Ok(Some(inst)) = get_instrument(&state.pool, prev.symbol_id).await {
+                            let unwind_side = match prev.side {
+                                Side::Buy => Side::Sell,
+                                Side::Sell => Side::Buy,
+                            };
+                            let unwind_pos = Position {
+                                account_id: body.account_id,
+                                symbol_id: prev.symbol_id,
+                                product_type: prev.product_type,
+                                net_qty: match unwind_side {
+                                    Side::Sell => prev.filled_qty,
+                                    Side::Buy => -prev.filled_qty,
+                                },
+                                avg_entry_price: Decimal::ZERO,
+                                realized_pnl: Decimal::ZERO,
+                                blocked_margin: Decimal::ZERO,
+                                updated_at: Utc::now(),
+                            };
+                            let _ = square_off_single_position(
+                                &state.pool,
+                                target_engine,
+                                &unwind_pos,
+                                &inst,
+                                "BASKET_UNWIND",
+                            )
+                            .await;
+                        }
+                    }
+                }
                 return Err((StatusCode::UNPROCESSABLE_ENTITY, reason));
             }
         }
@@ -2415,6 +2532,22 @@ async fn main() -> anyhow::Result<()> {
 
     let engine = Arc::new(MatchingEngine::new());
     let replay_engine = Arc::new(MatchingEngine::new());
+
+    // Startup rehydration: reload persisted OPEN/PARTIALLY_FILLED orders into MatchingEngine
+    if let Ok(open_orders) = list_all_open_orders(&pool).await {
+        let mut restored = 0usize;
+        for ord in open_orders {
+            if let Ok(Some(inst)) = get_instrument(&pool, ord.symbol_id).await {
+                engine.register_instrument(ord.symbol_id, inst.exchange, inst.asset_class);
+            }
+            if engine.rehydrate_resting_order(ord).await.is_ok() {
+                restored += 1;
+            }
+        }
+        if restored > 0 {
+            info!(count = restored, "rehydrated resting open orders from PostgreSQL");
+        }
+    }
     let candle_agg = Arc::new(CandleAggregator::new());
     let (tick_tx, _) = broadcast::channel::<MarketTick>(4096);
     let (replay_tick_tx, _) = broadcast::channel::<MarketTick>(4096);

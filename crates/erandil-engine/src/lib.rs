@@ -39,6 +39,7 @@ enum ShardCmd {
     },
     Tick(MarketTick),
     Depth(OrderBookSnapshot),
+    RehydrateOrder(Order),
     SubmitOrder {
         order: Order,
         reply: oneshot::Sender<ExecutionOutcome>,
@@ -137,6 +138,14 @@ impl MatchingEngine {
             .try_send(ShardCmd::Depth(snapshot));
     }
 
+    /// Reload a persisted OPEN/PARTIALLY_FILLED order into the shard book on startup.
+    pub async fn rehydrate_resting_order(&self, order: Order) -> Result<(), String> {
+        self.shard_for(order.symbol_id)
+            .send(ShardCmd::RehydrateOrder(order))
+            .await
+            .map_err(|_| "engine shard unavailable".to_string())
+    }
+
     pub fn latest_quote(&self, symbol_id: SymbolId) -> Option<MarketTick> {
         self.quotes.get(&symbol_id).map(|v| v.clone())
     }
@@ -222,6 +231,10 @@ async fn run_shard(
             ShardCmd::Depth(snapshot) => {
                 let book = books.entry(snapshot.symbol_id).or_default();
                 book.latest_depth = Some(snapshot);
+            }
+            ShardCmd::RehydrateOrder(order) => {
+                let book = books.entry(order.symbol_id).or_default();
+                insert_resting_order(book, order);
             }
             ShardCmd::SubmitOrder { order, reply } => {
                 let start = Instant::now();
@@ -722,6 +735,33 @@ fn process_triggers_and_resting(
             }
         }
         book.trailing_sls = remaining_trails;
+    }
+}
+
+fn insert_resting_order(book: &mut SymbolBook, order: Order) {
+    match order.order_type {
+        OrderType::Limit => {
+            if let Some(limit) = order.limit_price {
+                let map = match order.side {
+                    Side::Buy => &mut book.resting_buys,
+                    Side::Sell => &mut book.resting_sells,
+                };
+                map.entry(limit).or_default().push_back(order);
+            }
+        }
+        OrderType::Sl | OrderType::SlM => {
+            if let Some(trigger) = order.trigger_price {
+                let map = match order.side {
+                    Side::Buy => &mut book.sl_buys,
+                    Side::Sell => &mut book.sl_sells,
+                };
+                map.entry(trigger).or_default().push_back(order);
+            }
+        }
+        OrderType::TrailingSl => {
+            book.trailing_sls.push(order);
+        }
+        OrderType::Market => {}
     }
 }
 

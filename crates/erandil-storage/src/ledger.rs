@@ -715,6 +715,7 @@ pub async fn cancel_order_db(pool: &PgPool, order_id: Uuid) -> anyhow::Result<Op
 }
 
 /// Modify an open/partially-filled order in Postgres, adjusting reserved margin by delta.
+/// Returns `(updated_order, previous_reserved_margin)` so callers can revert on engine failure.
 pub async fn modify_order_db(
     pool: &PgPool,
     order_id: Uuid,
@@ -722,7 +723,7 @@ pub async fn modify_order_db(
     new_limit_price: Option<Decimal>,
     new_trigger_price: Option<Decimal>,
     new_reserved_margin: Decimal,
-) -> anyhow::Result<Order> {
+) -> anyhow::Result<(Order, Decimal)> {
     let mut tx = pool.begin().await?;
 
     let ord_row = sqlx::query("SELECT * FROM orders WHERE id = $1 FOR UPDATE")
@@ -799,7 +800,7 @@ pub async fn modify_order_db(
     .await?;
 
     tx.commit().await?;
-    Ok(row_to_order(&updated))
+    Ok((row_to_order(&updated), old_reserved))
 }
 
 /// Cancel all OPEN/PARTIALLY_FILLED orders for an account (optionally filtered by symbol_id) and release all margin.
@@ -844,6 +845,15 @@ pub async fn get_order(pool: &PgPool, order_id: Uuid) -> anyhow::Result<Option<O
         .fetch_optional(pool)
         .await?;
     Ok(row.as_ref().map(row_to_order))
+}
+
+pub async fn list_all_open_orders(pool: &PgPool) -> anyhow::Result<Vec<Order>> {
+    let rows = sqlx::query(
+        "SELECT * FROM orders WHERE status IN ('OPEN', 'PARTIALLY_FILLED') ORDER BY created_at ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_order).collect())
 }
 
 pub async fn list_orders(pool: &PgPool, account_id: Option<Uuid>) -> anyhow::Result<Vec<Order>> {
