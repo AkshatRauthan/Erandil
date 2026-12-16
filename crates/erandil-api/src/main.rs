@@ -27,14 +27,15 @@ use erandil_feed::{
 };
 use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
-    AuthTokens, CandleAggregator, SearchInstrumentRow, UserProfile, audit_account_invariant,
-    bulk_upsert_catalog, cache_quote_redis, cancel_order_db, connect_postgres, connect_redis,
-    create_email_otp, ensure_demo_account, find_order_by_idempotency, get_account, get_instrument,
-    get_position_qty, get_user_by_id, list_accounts, list_fills, list_ledger, list_orders,
-    list_positions, login_user, query_candles, register_user, reserve_order_margin, reset_account,
+    AuthTokens, CandleAggregator, SearchInstrumentRow, TotpSetupResponse, UserProfile,
+    audit_account_invariant, bulk_upsert_catalog, cache_quote_redis, cancel_order_db,
+    connect_postgres, connect_redis, create_email_otp, disable_totp, enable_totp,
+    ensure_demo_account, find_order_by_idempotency, get_account, get_instrument, get_position_qty,
+    get_user_by_id, list_accounts, list_fills, list_ledger, list_orders, list_positions,
+    login_user, query_candles, register_user, reserve_order_margin, reset_account,
     revoke_refresh_token, rotate_refresh_token, search_instruments, seed_crypto_instruments,
-    seed_indian_instruments, seed_us_and_perp_instruments, settle_fill, sync_interner_from_db,
-    upsert_candles_1m, verify_email_otp, verify_jwt,
+    seed_indian_instruments, seed_us_and_perp_instruments, settle_fill, setup_totp,
+    sync_interner_from_db, upsert_candles_1m, verify_email_otp, verify_jwt,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -177,6 +178,13 @@ struct RegisterBody {
 struct LoginBody {
     email: String,
     password: String,
+    #[serde(default)]
+    totp_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TotpCodeBody {
+    code: String,
 }
 
 #[derive(Deserialize)]
@@ -260,10 +268,68 @@ async fn auth_login(
     State(state): State<AppState>,
     Json(body): Json<LoginBody>,
 ) -> Result<Json<AuthTokens>, (StatusCode, String)> {
-    login_user(&state.pool, &body.email, &body.password, &state.jwt_secret)
+    login_user(
+        &state.pool,
+        &body.email,
+        &body.password,
+        body.totp_code.as_deref(),
+        &state.jwt_secret,
+    )
+    .await
+    .map(Json)
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg == "MFA_REQUIRED" {
+            (StatusCode::FORBIDDEN, "MFA_REQUIRED".to_string())
+        } else {
+            (StatusCode::UNAUTHORIZED, msg)
+        }
+    })
+}
+
+fn extract_bearer_user_id(headers: &HeaderMap, jwt_secret: &str) -> Result<Uuid, (StatusCode, String)> {
+    let token = headers
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .ok_or((StatusCode::UNAUTHORIZED, "missing Bearer token".to_string()))?;
+    let claims = verify_jwt(token, jwt_secret).map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
+    Ok(claims.sub)
+}
+
+async fn auth_totp_setup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<TotpSetupResponse>, (StatusCode, String)> {
+    let user_id = extract_bearer_user_id(&headers, &state.jwt_secret)?;
+    setup_totp(&state.pool, user_id)
         .await
         .map(Json)
-        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn auth_totp_enable(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TotpCodeBody>,
+) -> Result<Json<UserProfile>, (StatusCode, String)> {
+    let user_id = extract_bearer_user_id(&headers, &state.jwt_secret)?;
+    enable_totp(&state.pool, user_id, &body.code)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn auth_totp_disable(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TotpCodeBody>,
+) -> Result<Json<UserProfile>, (StatusCode, String)> {
+    let user_id = extract_bearer_user_id(&headers, &state.jwt_secret)?;
+    disable_totp(&state.pool, user_id, &body.code)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 async fn auth_refresh(
@@ -1367,6 +1433,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/auth/refresh", post(auth_refresh))
         .route("/api/v1/auth/logout", post(auth_logout))
         .route("/api/v1/auth/me", get(auth_me))
+        .route("/api/v1/auth/mfa/totp/setup", post(auth_totp_setup))
+        .route("/api/v1/auth/mfa/totp/enable", post(auth_totp_enable))
+        .route("/api/v1/auth/mfa/totp/disable", post(auth_totp_disable))
         .route("/api/v1/instruments", get(list_instruments))
         .route("/api/v1/instruments/search", get(search_instruments_handler))
         .route("/api/v1/instruments/resolve", post(resolve_instrument_handler))
