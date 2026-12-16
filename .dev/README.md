@@ -14,4 +14,5 @@ Planning and architecture specifications for **Erandil**, an All-Rust real-time 
 8. **[07-api-and-ws-protocol.md](./07-api-and-ws-protocol.md)** — REST API contract, WebSocket subscribe/conflated-tick protocol, and Zerodha Kite-inspired React terminal layout.
 9. **[08-security-deployment-and-runbooks.md](./08-security-deployment-and-runbooks.md)** — Argon2id/AES-256-GCM secrets security, property/invariant & `erandil-bench` load testing, and Stage 0 local Docker Compose stack.
 10. **[09-api-providers-matrix.md](./09-api-providers-matrix.md)** — Complete table & Excalidraw chart of all free APIs (Binance, Alpaca, Finnhub, Upstox, Angel One, DhanHQ, Yahoo `.NS`, NSE Bhavcopy), their limits, and catches.
-11. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.
+11. **[10-trade-execution-infra-plan.md](./10-trade-execution-infra-plan.md)** — Complete Trade Execution Infrastructure plan: all order types (`Market`, `Limit`, `SL`, `SL-M`, `Trailing SL`, `Bracket/OCO`, `Cover`, `GTT`), validity (`IOC`/`FOK`/`DAY`/`GTC`), `Modify`, L2 partial fills, hedged option margin, multi-leg baskets, and E1–E4 build stages.
+12. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.

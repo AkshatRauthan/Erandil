@@ -41,3 +41,8 @@ metrics-exporter-prometheus = "0.16"
 dotenvy = "0.15"
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "rust_decimal"] }
 redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }
+argon2 = "0.5"
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+hex = "0.4"

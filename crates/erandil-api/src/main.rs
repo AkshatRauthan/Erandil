@@ -27,12 +27,14 @@ use erandil_feed::{
 };
 use erandil_rms::{RmsError, pre_trade_check};
 use erandil_storage::{
-    CandleAggregator, SearchInstrumentRow, audit_account_invariant, bulk_upsert_catalog,
-    cache_quote_redis, cancel_order_db, connect_postgres, connect_redis, ensure_demo_account,
-    find_order_by_idempotency, get_account, get_instrument, get_position_qty, list_accounts,
-    list_fills, list_ledger, list_orders, list_positions, query_candles, reserve_order_margin,
-    reset_account, search_instruments, seed_crypto_instruments, seed_indian_instruments,
-    seed_us_and_perp_instruments, settle_fill, sync_interner_from_db, upsert_candles_1m,
+    AuthTokens, CandleAggregator, SearchInstrumentRow, UserProfile, audit_account_invariant,
+    bulk_upsert_catalog, cache_quote_redis, cancel_order_db, connect_postgres, connect_redis,
+    create_email_otp, ensure_demo_account, find_order_by_idempotency, get_account, get_instrument,
+    get_position_qty, get_user_by_id, list_accounts, list_fills, list_ledger, list_orders,
+    list_positions, login_user, query_candles, register_user, reserve_order_margin, reset_account,
+    revoke_refresh_token, rotate_refresh_token, search_instruments, seed_crypto_instruments,
+    seed_indian_instruments, seed_us_and_perp_instruments, settle_fill, sync_interner_from_db,
+    upsert_candles_1m, verify_email_otp, verify_jwt,
 };
 use futures_util::{SinkExt, StreamExt};
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -67,6 +69,7 @@ struct AppState {
     order_rate_limits: Arc<DashMap<Uuid, RateBucket>>,
     feed_cmd_tx: broadcast::Sender<DynamicFeedCmd>,
     yahoo_watched: Arc<RwLock<Vec<(SymbolId, String)>>>,
+    jwt_secret: String,
 }
 
 fn check_order_rate_limit(map: &DashMap<Uuid, RateBucket>, account_id: Uuid) -> bool {
@@ -160,6 +163,147 @@ struct WsOrderUpdate<'a> {
     #[serde(rename = "type")]
     msg_type: &'static str,
     order: &'a Order,
+}
+
+#[derive(Deserialize)]
+struct RegisterBody {
+    email: String,
+    #[serde(default)]
+    phone: Option<String>,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+struct SendOtpBody {
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct VerifyOtpBody {
+    email: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct RefreshBody {
+    refresh_token: String,
+}
+
+async fn send_email_otp_delivery(email: &str, code: &str) {
+    if let Ok(api_key) = std::env::var("RESEND_API_KEY") {
+        if !api_key.is_empty() {
+            let client = reqwest::Client::new();
+            let res = client
+                .post("https://api.resend.com/emails")
+                .bearer_auth(api_key)
+                .json(&serde_json::json!({
+                    "from": "Erandil <onboarding@resend.dev>",
+                    "to": [email],
+                    "subject": "Your Erandil Verification Code",
+                    "text": format!("Your Erandil verification OTP is: {code} (valid for 5 minutes).")
+                }))
+                .send()
+                .await;
+            if let Err(e) = res {
+                warn!(%email, error = %e, "failed to send email OTP via Resend");
+            }
+            return;
+        }
+    }
+    // Local dev fallback when RESEND_API_KEY is unset
+    info!(%email, otp_code = %code, "DEV EMAIL OTP (set RESEND_API_KEY for real delivery)");
+}
+
+async fn auth_register(
+    State(state): State<AppState>,
+    Json(body): Json<RegisterBody>,
+) -> Result<(StatusCode, Json<UserProfile>), (StatusCode, String)> {
+    let user = register_user(&state.pool, &body.email, body.phone.as_deref(), &body.password)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    if let Ok((_, code)) = create_email_otp(&state.pool, &user.email).await {
+        send_email_otp_delivery(&user.email, &code).await;
+    }
+
+    Ok((StatusCode::CREATED, Json(user)))
+}
+
+async fn auth_send_otp(
+    State(state): State<AppState>,
+    Json(body): Json<SendOtpBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let (_, code) = create_email_otp(&state.pool, &body.email)
+        .await
+        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    send_email_otp_delivery(&body.email, &code).await;
+    Ok(Json(serde_json::json!({ "status": "otp_sent" })))
+}
+
+async fn auth_verify_otp(
+    State(state): State<AppState>,
+    Json(body): Json<VerifyOtpBody>,
+) -> Result<Json<UserProfile>, (StatusCode, String)> {
+    verify_email_otp(&state.pool, &body.email, &body.code)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn auth_login(
+    State(state): State<AppState>,
+    Json(body): Json<LoginBody>,
+) -> Result<Json<AuthTokens>, (StatusCode, String)> {
+    login_user(&state.pool, &body.email, &body.password, &state.jwt_secret)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))
+}
+
+async fn auth_refresh(
+    State(state): State<AppState>,
+    Json(body): Json<RefreshBody>,
+) -> Result<Json<AuthTokens>, (StatusCode, String)> {
+    rotate_refresh_token(&state.pool, &body.refresh_token, &state.jwt_secret)
+        .await
+        .map(Json)
+        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))
+}
+
+async fn auth_logout(
+    State(state): State<AppState>,
+    Json(body): Json<RefreshBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    revoke_refresh_token(&state.pool, &body.refresh_token)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "status": "logged_out" })))
+}
+
+async fn auth_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<UserProfile>, (StatusCode, String)> {
+    let token = headers
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .ok_or((StatusCode::UNAUTHORIZED, "missing Bearer token".to_string()))?;
+
+    let claims = verify_jwt(token, &state.jwt_secret)
+        .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
+
+    get_user_by_id(&state.pool, claims.sub)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .ok_or((StatusCode::NOT_FOUND, "user not found".to_string()))
 }
 
 async fn health() -> Json<HealthResponse> {
@@ -1195,6 +1339,9 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    let jwt_secret = std::env::var("ERANDIL_JWT_SECRET")
+        .unwrap_or_else(|_| "erandil-dev-jwt-secret-change-in-prod".to_string());
+
     let state = AppState {
         metrics_handle: Arc::new(metrics_handle),
         pool,
@@ -1207,11 +1354,19 @@ async fn main() -> anyhow::Result<()> {
         order_rate_limits: Arc::new(DashMap::new()),
         feed_cmd_tx,
         yahoo_watched,
+        jwt_secret,
     };
 
     let app = Router::new()
         .route("/health", get(health))
         .route("/metrics", get(metrics_endpoint))
+        .route("/api/v1/auth/register", post(auth_register))
+        .route("/api/v1/auth/otp/send", post(auth_send_otp))
+        .route("/api/v1/auth/otp/verify", post(auth_verify_otp))
+        .route("/api/v1/auth/login", post(auth_login))
+        .route("/api/v1/auth/refresh", post(auth_refresh))
+        .route("/api/v1/auth/logout", post(auth_logout))
+        .route("/api/v1/auth/me", get(auth_me))
         .route("/api/v1/instruments", get(list_instruments))
         .route("/api/v1/instruments/search", get(search_instruments_handler))
         .route("/api/v1/instruments/resolve", post(resolve_instrument_handler))

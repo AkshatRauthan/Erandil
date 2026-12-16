@@ -21,6 +21,7 @@ rust_decimal.workspace = true
 uuid.workspace = true
 dashmap.workspace = true
 sqlx.workspace = true
+reqwest.workspace = true
 redis.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true

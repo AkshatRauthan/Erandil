@@ -1,6 +1,8 @@
+pub mod auth;
 pub mod candle_builder;
 pub mod ledger;
 
+pub use auth::*;
 pub use candle_builder::CandleAggregator;
 pub use ledger::*;
 use chrono::{DateTime, Utc};
