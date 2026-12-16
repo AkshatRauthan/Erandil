@@ -1,7 +1,8 @@
-use crate::routes::orders::{AccountFilter, default_product};
-use crate::state::{
-    AppState, authorize_account_access, optional_bearer_user_id, resolve_scoped_account_id,
+use crate::middleware::auth::{
+    authorize_account_access, optional_bearer_user_id, resolve_scoped_account_id,
 };
+use crate::modules::orders::{AccountFilter, default_product};
+use crate::state::AppState;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -40,7 +41,7 @@ pub async fn get_accounts(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<TradingAccount>>, (StatusCode, String)> {
-    match optional_bearer_user_id(&headers, &state.jwt_secret)? {
+    match optional_bearer_user_id(&headers, &state)? {
         Some(uid) => list_accounts_for_user(&state.pool, uid).await,
         None => list_accounts(&state.pool).await,
     }
@@ -69,7 +70,7 @@ pub async fn get_fills(
     let scoped = resolve_scoped_account_id(&state, &headers, q.account_id).await?;
     if q.account_id.is_none()
         && scoped.is_none()
-        && optional_bearer_user_id(&headers, &state.jwt_secret)?.is_some()
+        && optional_bearer_user_id(&headers, &state)?.is_some()
     {
         return Ok(Json(vec![]));
     }
@@ -87,7 +88,7 @@ pub async fn get_positions(
     let scoped = resolve_scoped_account_id(&state, &headers, q.account_id).await?;
     if q.account_id.is_none()
         && scoped.is_none()
-        && optional_bearer_user_id(&headers, &state.jwt_secret)?.is_some()
+        && optional_bearer_user_id(&headers, &state)?.is_some()
     {
         return Ok(Json(vec![]));
     }

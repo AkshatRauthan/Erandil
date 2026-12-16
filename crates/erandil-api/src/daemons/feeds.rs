@@ -1,0 +1,228 @@
+use erandil_domain::{MarketTick, SymbolId, SymbolInterner};
+use erandil_engine::MatchingEngine;
+use erandil_feed::{
+    DynamicFeedCmd, MarketFeed,
+    binance::{BinanceFeed, fetch_recent_1m_klines},
+    catalog::{fetch_alpaca_us_catalog, fetch_binance_spot_catalog},
+    india::SimulatedNseFeed,
+    us::{AlpacaConfig, AlpacaFeed, SimulatedUsFeed, fetch_alpaca_1m_bars},
+    yahoo::run_yahoo_poller,
+};
+use erandil_storage::{CandleAggregator, bulk_upsert_catalog, cache_quote_redis, upsert_candles_1m};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{RwLock, broadcast};
+use tracing::{error, info, warn};
+
+pub fn spawn_catalog_and_backfill(
+    pool: PgPool,
+    interner: Arc<SymbolInterner>,
+    seeded: Vec<(SymbolId, String)>,
+) {
+    // Full Catalog Sync
+    {
+        let pool_cat = pool.clone();
+        let interner_cat = interner.clone();
+        tokio::spawn(async move {
+            let pool_b = pool_cat.clone();
+            let interner_b = interner_cat.clone();
+            let binance_task = tokio::spawn(async move {
+                if let Ok(binance_items) = fetch_binance_spot_catalog().await {
+                    let rows: Vec<_> = binance_items
+                        .into_iter()
+                        .map(|c| {
+                            (
+                                c.instrument_key,
+                                c.exchange,
+                                c.symbol,
+                                c.asset_class,
+                                c.lot_size,
+                                c.tick_size,
+                            )
+                        })
+                        .collect();
+                    let total = rows.len();
+                    if let Ok(inserted) = bulk_upsert_catalog(&pool_b, &interner_b, &rows).await {
+                        info!(total, inserted, "synced Binance Spot full catalog");
+                    }
+                }
+            });
+
+            let alpaca_task = tokio::spawn(async move {
+                if let Some(cfg) = AlpacaConfig::from_env()
+                    && let Ok(us_items) = fetch_alpaca_us_catalog(&cfg).await
+                {
+                    let rows: Vec<_> = us_items
+                        .into_iter()
+                        .map(|c| {
+                            (
+                                c.instrument_key,
+                                c.exchange,
+                                c.symbol,
+                                c.asset_class,
+                                c.lot_size,
+                                c.tick_size,
+                            )
+                        })
+                        .collect();
+                    let total = rows.len();
+                    if let Ok(inserted) = bulk_upsert_catalog(&pool_cat, &interner_cat, &rows).await
+                    {
+                        info!(total, inserted, "synced Alpaca US Equities full catalog");
+                    }
+                }
+            });
+
+            let _ = tokio::join!(binance_task, alpaca_task);
+        });
+    }
+
+    // Historical 1m kline backfill
+    tokio::spawn(async move {
+        for (symbol_id, sym) in seeded {
+            if let Ok(candles) = fetch_recent_1m_klines(&sym, symbol_id, 200).await {
+                let count = candles.len();
+                if upsert_candles_1m(&pool, &candles).await.is_ok() {
+                    info!(symbol = %sym, count, "backfilled 1m candles into TimescaleDB");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+}
+
+pub fn spawn_market_feeds(
+    pool: PgPool,
+    interner: Arc<SymbolInterner>,
+    default_symbols: &[&str],
+    tick_tx: broadcast::Sender<MarketTick>,
+    feed_cmd_tx: broadcast::Sender<DynamicFeedCmd>,
+    yahoo_watched: Arc<RwLock<Vec<(SymbolId, String)>>>,
+) {
+    // Binance Spot
+    {
+        let feed = BinanceFeed::new(
+            default_symbols.iter().map(|s| (*s).to_string()).collect(),
+            interner.clone(),
+        )
+        .with_commands(feed_cmd_tx.clone());
+        let tx = tick_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = feed.run(tx).await {
+                error!(error = %e, "BinanceFeed exited");
+            }
+        });
+    }
+
+    // Yahoo .NS/.BO on-demand poller
+    {
+        let interner_ref = interner.clone();
+        let tx = tick_tx.clone();
+        tokio::spawn(async move {
+            run_yahoo_poller(yahoo_watched, interner_ref, tx).await;
+        });
+    }
+
+    // Simulated NSE + NFO Option Chain
+    {
+        let feed = SimulatedNseFeed::new(interner.clone());
+        let tx = tick_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = feed.run(tx).await {
+                error!(error = %e, "SimulatedNseFeed exited");
+            }
+        });
+    }
+
+    // Binance USD-M Perpetuals
+    {
+        let perp_feed = BinanceFeed::new_futures(
+            vec!["btcusdt".to_string(), "ethusdt".to_string()],
+            interner.clone(),
+        );
+        let tx = tick_tx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = perp_feed.run(tx).await {
+                error!(error = %e, "BinancePerpFeed exited");
+            }
+        });
+    }
+
+    // Alpaca US IEX (or Simulated US fallback)
+    if let Some(alpaca_cfg) = AlpacaConfig::from_env() {
+        info!("APCA_API_KEY_ID detected: enabling live Alpaca IEX feed + 1m bar backfill");
+        let interner_us = interner.clone();
+        let cfg_bf = alpaca_cfg.clone();
+        tokio::spawn(async move {
+            if let Ok(candles) =
+                fetch_alpaca_1m_bars(&cfg_bf, &["AAPL", "NVDA", "SPY"], &interner_us, 200).await
+            {
+                let count = candles.len();
+                if upsert_candles_1m(&pool, &candles).await.is_ok() {
+                    info!(count, "backfilled Alpaca IEX 1m bars into TimescaleDB");
+                }
+            }
+        });
+
+        let alpaca_feed = AlpacaFeed::new(
+            alpaca_cfg,
+            vec!["AAPL".to_string(), "NVDA".to_string(), "SPY".to_string()],
+            interner,
+        )
+        .with_commands(feed_cmd_tx);
+        tokio::spawn(async move {
+            if let Err(e) = alpaca_feed.run(tick_tx).await {
+                error!(error = %e, "AlpacaFeed exited");
+            }
+        });
+    } else {
+        let us_feed = SimulatedUsFeed::new(interner);
+        tokio::spawn(async move {
+            if let Err(e) = us_feed.run(tick_tx).await {
+                error!(error = %e, "SimulatedUsFeed exited");
+            }
+        });
+    }
+}
+
+pub fn spawn_tick_dispatchers(
+    engine: Arc<MatchingEngine>,
+    candle_agg: Arc<CandleAggregator>,
+    tick_tx: broadcast::Sender<MarketTick>,
+    mut redis_conn: redis::aio::ConnectionManager,
+) {
+    // Hot-path tick dispatcher
+    {
+        let mut rx = tick_tx.subscribe();
+        let engine_ref = engine.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(tick) => {
+                        candle_agg.on_tick(&tick);
+                        engine_ref.on_tick(tick);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "engine dispatcher lagged on tick broadcast");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    // Async Redis L1 quote cache writer
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            ticker.tick().await;
+            for tick in engine.all_quotes() {
+                if let Err(e) = cache_quote_redis(&mut redis_conn, &tick).await {
+                    warn!(error = %e, "redis quote cache error");
+                    break;
+                }
+            }
+        }
+    });
+}

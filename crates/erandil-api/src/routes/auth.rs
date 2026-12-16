@@ -1,4 +1,5 @@
-use crate::state::{AppState, extract_bearer_user_id};
+use crate::middleware::auth::extract_bearer_user_id;
+use crate::state::AppState;
 use axum::{
     Json,
     extract::State,
@@ -49,9 +50,8 @@ pub struct RefreshBody {
     pub refresh_token: String,
 }
 
-async fn send_email_otp_delivery(email: &str, code: &str) {
-    if let Ok(api_key) = std::env::var("RESEND_API_KEY")
-        && !api_key.is_empty() {
+async fn send_email_otp_delivery(resend_api_key: Option<&str>, email: &str, code: &str) {
+    if let Some(api_key) = resend_api_key {
             let client = reqwest::Client::new();
             let res = client
                 .post("https://api.resend.com/emails")
@@ -81,7 +81,7 @@ pub async fn auth_register(
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
 
     if let Ok((_, code)) = create_email_otp(&state.pool, &user.email).await {
-        send_email_otp_delivery(&user.email, &code).await;
+        send_email_otp_delivery(state.config.resend_api_key.as_deref(), &user.email, &code).await;
     }
 
     Ok((StatusCode::CREATED, Json(user)))
@@ -94,7 +94,7 @@ pub async fn auth_send_otp(
     let (_, code) = create_email_otp(&state.pool, &body.email)
         .await
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    send_email_otp_delivery(&body.email, &code).await;
+    send_email_otp_delivery(state.config.resend_api_key.as_deref(), &body.email, &code).await;
     Ok(Json(serde_json::json!({ "status": "otp_sent" })))
 }
 
@@ -117,7 +117,7 @@ pub async fn auth_login(
         &body.email,
         &body.password,
         body.totp_code.as_deref(),
-        &state.jwt_secret,
+        &state.config.jwt_secret,
     )
     .await
     .map(Json)
@@ -135,7 +135,7 @@ pub async fn auth_totp_setup(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<TotpSetupResponse>, (StatusCode, String)> {
-    let user_id = extract_bearer_user_id(&headers, &state.jwt_secret)?;
+    let user_id = extract_bearer_user_id(&headers, &state.config.jwt_secret)?;
     setup_totp(&state.pool, user_id)
         .await
         .map(Json)
@@ -147,7 +147,7 @@ pub async fn auth_totp_enable(
     headers: HeaderMap,
     Json(body): Json<TotpCodeBody>,
 ) -> Result<Json<UserProfile>, (StatusCode, String)> {
-    let user_id = extract_bearer_user_id(&headers, &state.jwt_secret)?;
+    let user_id = extract_bearer_user_id(&headers, &state.config.jwt_secret)?;
     enable_totp(&state.pool, user_id, &body.code)
         .await
         .map(Json)
@@ -159,7 +159,7 @@ pub async fn auth_totp_disable(
     headers: HeaderMap,
     Json(body): Json<TotpCodeBody>,
 ) -> Result<Json<UserProfile>, (StatusCode, String)> {
-    let user_id = extract_bearer_user_id(&headers, &state.jwt_secret)?;
+    let user_id = extract_bearer_user_id(&headers, &state.config.jwt_secret)?;
     disable_totp(&state.pool, user_id, &body.code)
         .await
         .map(Json)
@@ -170,7 +170,7 @@ pub async fn auth_refresh(
     State(state): State<AppState>,
     Json(body): Json<RefreshBody>,
 ) -> Result<Json<AuthTokens>, (StatusCode, String)> {
-    rotate_refresh_token(&state.pool, &body.refresh_token, &state.jwt_secret)
+    rotate_refresh_token(&state.pool, &body.refresh_token, &state.config.jwt_secret)
         .await
         .map(Json)
         .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))
@@ -190,7 +190,7 @@ pub async fn auth_me(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<UserProfile>, (StatusCode, String)> {
-    let user_id = extract_bearer_user_id(&headers, &state.jwt_secret)?;
+    let user_id = extract_bearer_user_id(&headers, &state.config.jwt_secret)?;
     get_user_by_id(&state.pool, user_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
