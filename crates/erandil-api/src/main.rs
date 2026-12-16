@@ -8,7 +8,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, patch, post},
 };
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 use dashmap::DashMap;
 use erandil_domain::{
     AssetClass, Candle, Exchange, Fill, GttRule, LedgerEntry, MarketTick, ModifyOrderRequest,
@@ -26,19 +26,20 @@ use erandil_feed::{
     us::{AlpacaConfig, AlpacaFeed, SimulatedUsFeed, fetch_alpaca_1m_bars},
     yahoo::{fetch_yahoo_1m_candles, run_yahoo_poller, to_yahoo_symbol},
 };
-use erandil_rms::{RmsError, pre_trade_check, pre_trade_check_with_hedges};
+use erandil_rms::{RmsError, evaluate_liquidation, pre_trade_check, pre_trade_check_with_hedges};
 use erandil_storage::{
     AuthTokens, CandleAggregator, SearchInstrumentRow, TotpSetupResponse, UserProfile,
-    audit_account_invariant, bulk_upsert_catalog, cache_quote_redis, cancel_all_orders_db,
-    cancel_gtt_rule, cancel_oco_siblings_db, cancel_order_db, connect_postgres, connect_redis,
-    create_email_otp, create_gtt_rule, disable_totp, enable_totp, ensure_demo_account,
-    find_order_by_idempotency, get_account, get_gtt_rule, get_instrument, get_order,
-    get_position_qty, get_user_by_id, list_accounts, list_accounts_for_user, list_active_gtt_rules,
-    list_fills, list_gtt_rules, list_ledger, list_orders, list_positions,
-    list_positions_with_instruments, login_user, mark_gtt_triggered, modify_order_db,
-    query_candles, register_user, reserve_order_margin, reset_account, revoke_refresh_token,
-    rotate_refresh_token, search_instruments, seed_crypto_instruments, seed_indian_instruments,
-    seed_us_and_perp_instruments, settle_fill, setup_totp, sync_interner_from_db,
+    apply_cash_ledger_event, audit_account_invariant, bulk_upsert_catalog, cache_quote_redis,
+    cancel_all_orders_db, cancel_day_orders_for_exchanges, cancel_gtt_rule,
+    cancel_oco_siblings_db, cancel_order_db, connect_postgres, connect_redis, create_email_otp,
+    create_gtt_rule, disable_totp, enable_totp, ensure_demo_account, find_order_by_idempotency,
+    get_account, get_gtt_rule, get_instrument, get_order, get_position_qty, get_user_by_id,
+    list_accounts, list_accounts_for_user, list_active_gtt_rules, list_fills, list_gtt_rules,
+    list_ledger, list_orders, list_positions, list_positions_with_instruments, login_user,
+    mark_gtt_triggered, modify_order_db, query_candles, register_user, reserve_order_margin,
+    reset_account, revoke_refresh_token, rotate_refresh_token, search_instruments,
+    seed_crypto_instruments, seed_indian_instruments, seed_us_and_perp_instruments,
+    settle_expired_derivatives_db, settle_fill, setup_totp, sync_interner_from_db,
     upsert_candles_1m, verify_email_otp, verify_jwt,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -170,6 +171,17 @@ struct BasketOrderResponse {
     pub account_id: Uuid,
     pub executed_legs: Vec<Order>,
     pub hedge_margin_relief_applied: bool,
+}
+
+#[derive(Deserialize)]
+struct LifecycleRunBody {
+    pub task: String,
+}
+
+#[derive(Serialize)]
+struct LifecycleRunResponse {
+    pub task: String,
+    pub affected: usize,
 }
 
 #[derive(Deserialize)]
@@ -1948,6 +1960,260 @@ async fn cancel_gtt_handler(
         ))
 }
 
+async fn square_off_single_position(
+    pool: &PgPool,
+    engine: &MatchingEngine,
+    pos: &Position,
+    inst: &erandil_domain::Instrument,
+    leg_role: &str,
+) -> bool {
+    if pos.net_qty == Decimal::ZERO {
+        return false;
+    }
+    engine.register_instrument(pos.symbol_id, inst.exchange, inst.asset_class);
+    if engine.latest_quote(pos.symbol_id).is_none() {
+        return false;
+    }
+    let side = if pos.net_qty > Decimal::ZERO {
+        Side::Sell
+    } else {
+        Side::Buy
+    };
+    let now = Utc::now();
+    let order = Order {
+        id: Uuid::new_v4(),
+        account_id: pos.account_id,
+        symbol_id: pos.symbol_id,
+        idempotency_key: Uuid::new_v4(),
+        side,
+        order_type: OrderType::Market,
+        product_type: pos.product_type,
+        qty: pos.net_qty.abs(),
+        filled_qty: Decimal::ZERO,
+        limit_price: None,
+        trigger_price: None,
+        avg_fill_price: None,
+        time_in_force: TimeInForce::Day,
+        post_only: false,
+        reduce_only: true,
+        trail_offset: None,
+        trail_is_percent: false,
+        high_water_mark: None,
+        disclosed_qty: None,
+        parent_order_id: None,
+        oco_group_id: None,
+        leg_role: Some(leg_role.to_string()),
+        status: OrderStatus::Open,
+        reject_reason: None,
+        created_at: now,
+        updated_at: now,
+    };
+    if reserve_order_margin(pool, &order, Decimal::ZERO).await.is_err() {
+        return false;
+    }
+    match engine.submit_order(order.clone()).await {
+        Ok(ExecutionOutcome::Filled { order: filled, fill })
+        | Ok(ExecutionOutcome::PartiallyFilled { order: filled, fill }) => {
+            if settle_fill(pool, &filled, &fill).await.is_ok() {
+                metrics::counter!("erandil_fills_executed_total").increment(1);
+                return true;
+            }
+        }
+        _ => {
+            let _ = cancel_order_db(pool, order.id).await;
+        }
+    }
+    false
+}
+
+async fn run_liquidation_sweep(pool: &PgPool, engine: &MatchingEngine) -> usize {
+    let Ok(accounts) = list_accounts(pool).await else {
+        return 0;
+    };
+    let maint_rate = Decimal::new(5, 2); // 5% maintenance margin
+    let mut liquidated = 0usize;
+
+    for acc in accounts {
+        let Ok(pos_insts) = list_positions_with_instruments(pool, acc.id).await else {
+            continue;
+        };
+        let mut leveraged: Vec<(&Position, Decimal, &erandil_domain::Instrument)> = Vec::new();
+        for (pos, inst) in &pos_insts {
+            let is_leveraged = pos.product_type == ProductType::Perp
+                || pos.product_type == ProductType::Mis
+                || inst.asset_class == AssetClass::Future
+                || (inst.asset_class == AssetClass::Option && pos.net_qty < Decimal::ZERO);
+            if !is_leveraged {
+                continue;
+            }
+            if let Some(q) = engine.latest_quote(pos.symbol_id) {
+                leveraged.push((pos, q.ltp, inst));
+            }
+        }
+        if leveraged.is_empty() {
+            continue;
+        }
+
+        let pairs: Vec<(&Position, Decimal)> = leveraged.iter().map(|(p, px, _)| (*p, *px)).collect();
+        let check = evaluate_liquidation(acc.available_cash, acc.blocked_margin, &pairs, maint_rate);
+        if !check.should_liquidate {
+            continue;
+        }
+
+        // Step 1: Cancel all open orders first to free blocked margin
+        if let Ok(cancelled) = cancel_all_orders_db(pool, acc.id, None).await {
+            for ord in cancelled {
+                let _ = engine.cancel_order(ord.symbol_id, ord.id).await;
+            }
+        }
+
+        // Re-check after cancelling open orders
+        let Ok(Some(refreshed)) = get_account(pool, acc.id).await else {
+            continue;
+        };
+        let recheck = evaluate_liquidation(
+            refreshed.available_cash,
+            refreshed.blocked_margin,
+            &pairs,
+            maint_rate,
+        );
+        if !recheck.should_liquidate {
+            continue;
+        }
+
+        // Step 2: Market-liquidate leveraged positions and record LIQUIDATION ledger entry
+        let mut any_liq = false;
+        for (pos, _, inst) in leveraged {
+            if square_off_single_position(pool, engine, pos, inst, "LIQUIDATION").await {
+                any_liq = true;
+                liquidated += 1;
+            }
+        }
+        if any_liq {
+            let _ = apply_cash_ledger_event(pool, acc.id, "LIQUIDATION", Decimal::ZERO).await;
+            warn!(account_id = %acc.id, equity = %recheck.equity, maint = %recheck.maintenance_margin, "account liquidated");
+        }
+    }
+
+    liquidated
+}
+
+async fn run_mis_squareoff(pool: &PgPool, engine: &MatchingEngine, exchanges: &[Exchange]) -> usize {
+    let Ok(accounts) = list_accounts(pool).await else {
+        return 0;
+    };
+    let mut squared_off = 0usize;
+    for acc in accounts {
+        let Ok(pos_insts) = list_positions_with_instruments(pool, acc.id).await else {
+            continue;
+        };
+        for (pos, inst) in pos_insts {
+            if pos.product_type == ProductType::Mis && exchanges.contains(&inst.exchange) {
+                if square_off_single_position(pool, engine, &pos, &inst, "MIS_AUTO_SQOFF").await {
+                    squared_off += 1;
+                }
+            }
+        }
+    }
+    squared_off
+}
+
+async fn run_day_expiry(pool: &PgPool, engine: &MatchingEngine, exchanges: &[&str]) -> usize {
+    let Ok(cancelled) = cancel_day_orders_for_exchanges(pool, exchanges).await else {
+        return 0;
+    };
+    let count = cancelled.len();
+    for ord in cancelled {
+        let _ = engine.cancel_order(ord.symbol_id, ord.id).await;
+    }
+    count
+}
+
+async fn run_derivatives_expiry(pool: &PgPool, engine: &MatchingEngine) -> usize {
+    let spots: HashMap<u32, Decimal> = engine
+        .all_quotes()
+        .into_iter()
+        .map(|q| (q.symbol_id.0, q.ltp))
+        .collect();
+    settle_expired_derivatives_db(pool, &spots)
+        .await
+        .unwrap_or(0)
+}
+
+async fn run_perp_funding(pool: &PgPool, engine: &MatchingEngine) -> usize {
+    let Ok(accounts) = list_accounts(pool).await else {
+        return 0;
+    };
+    let funding_rate = Decimal::new(1, 4); // 0.01% = 1 bps per 8h
+    let mut count = 0usize;
+    for acc in accounts {
+        let Ok(positions) = list_positions(pool, Some(acc.id)).await else {
+            continue;
+        };
+        for pos in positions {
+            if pos.product_type != ProductType::Perp || pos.net_qty == Decimal::ZERO {
+                continue;
+            }
+            let Some(q) = engine.latest_quote(pos.symbol_id) else {
+                continue;
+            };
+            // Longs pay funding (-), shorts receive funding (+)
+            let delta = -(pos.net_qty * q.ltp * funding_rate).round_dp(8);
+            if delta != Decimal::ZERO
+                && apply_cash_ledger_event(pool, acc.id, "FUNDING_RATE", delta)
+                    .await
+                    .is_ok()
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+async fn admin_run_lifecycle(
+    State(state): State<AppState>,
+    Json(body): Json<LifecycleRunBody>,
+) -> Result<Json<LifecycleRunResponse>, (StatusCode, String)> {
+    let affected = match body.task.as_str() {
+        "liquidation" => run_liquidation_sweep(&state.pool, &state.engine).await,
+        "mis_squareoff" => {
+            run_mis_squareoff(
+                &state.pool,
+                &state.engine,
+                &[
+                    Exchange::Nse,
+                    Exchange::Bse,
+                    Exchange::Nfo,
+                    Exchange::Nasdaq,
+                    Exchange::Nyse,
+                ],
+            )
+            .await
+        }
+        "day_expiry" => {
+            run_day_expiry(
+                &state.pool,
+                &state.engine,
+                &["NSE", "BSE", "NFO", "NASDAQ", "NYSE"],
+            )
+            .await
+        }
+        "derivatives_expiry" => run_derivatives_expiry(&state.pool, &state.engine).await,
+        "perp_funding" => run_perp_funding(&state.pool, &state.engine).await,
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("unknown lifecycle task: {other}"),
+            ));
+        }
+    };
+    Ok(Json(LifecycleRunResponse {
+        task: body.task,
+        affected,
+    }))
+}
+
 async fn get_orders(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2586,6 +2852,86 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Stage E4: Live Liquidation Daemon (runs every 2s)
+    {
+        let pool_liq = pool.clone();
+        let engine_liq = engine.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                ticker.tick().await;
+                let _ = run_liquidation_sweep(&pool_liq, &engine_liq).await;
+            }
+        });
+    }
+
+    // Stage E4: Market Schedule & 8h Perp Funding Daemon (runs every 30s)
+    {
+        let pool_cron = pool.clone();
+        let engine_cron = engine.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(30));
+            let mut fired_keys: HashSet<String> = HashSet::new();
+            loop {
+                ticker.tick().await;
+                let now_utc = Utc::now();
+                let ist = now_utc + chrono::TimeDelta::minutes(330);
+                let est = now_utc - chrono::TimeDelta::hours(5);
+
+                // 15:15 IST -> India MIS Auto-Square-Off
+                if ist.hour() == 15 && ist.minute() == 15 {
+                    let key = format!("MIS_IN_{}", ist.format("%Y-%m-%d"));
+                    if fired_keys.insert(key) {
+                        let _ = run_mis_squareoff(
+                            &pool_cron,
+                            &engine_cron,
+                            &[Exchange::Nse, Exchange::Bse, Exchange::Nfo],
+                        )
+                        .await;
+                    }
+                }
+
+                // 15:30 IST -> India DAY Order Expiry & Derivatives Expiry Settlement
+                if ist.hour() == 15 && ist.minute() == 30 {
+                    let key = format!("EXP_IN_{}", ist.format("%Y-%m-%d"));
+                    if fired_keys.insert(key) {
+                        let _ = run_day_expiry(&pool_cron, &engine_cron, &["NSE", "BSE", "NFO"]).await;
+                        let _ = run_derivatives_expiry(&pool_cron, &engine_cron).await;
+                    }
+                }
+
+                // 15:45 EST -> US MIS Auto-Square-Off
+                if est.hour() == 15 && est.minute() == 45 {
+                    let key = format!("MIS_US_{}", est.format("%Y-%m-%d"));
+                    if fired_keys.insert(key) {
+                        let _ = run_mis_squareoff(
+                            &pool_cron,
+                            &engine_cron,
+                            &[Exchange::Nasdaq, Exchange::Nyse],
+                        )
+                        .await;
+                    }
+                }
+
+                // 16:00 EST -> US DAY Order Expiry
+                if est.hour() == 16 && est.minute() == 0 {
+                    let key = format!("EXP_US_{}", est.format("%Y-%m-%d"));
+                    if fired_keys.insert(key) {
+                        let _ = run_day_expiry(&pool_cron, &engine_cron, &["NASDAQ", "NYSE"]).await;
+                    }
+                }
+
+                // 00:00, 08:00, 16:00 UTC -> Crypto Perp 8h Funding Rate
+                if matches!(now_utc.hour(), 0 | 8 | 16) && now_utc.minute() == 0 {
+                    let key = format!("FUND_{}_{}", now_utc.format("%Y-%m-%d"), now_utc.hour());
+                    if fired_keys.insert(key) {
+                        let _ = run_perp_funding(&pool_cron, &engine_cron).await;
+                    }
+                }
+            }
+        });
+    }
+
     // Cold-path batch writer: flush 1m candles to TimescaleDB every 3 seconds
     {
         let pool_flush = pool.clone();
@@ -2657,6 +3003,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/positions", get(get_positions))
         .route("/api/v1/positions/exit", post(exit_positions))
         .route("/api/v1/positions/reverse", post(reverse_position))
+        .route("/api/v1/admin/lifecycle/run", post(admin_run_lifecycle))
         .route("/api/v1/ledger/{account_id}", get(get_ledger))
         .route("/ws/stream", get(ws_stream))
         .layer(CorsLayer::permissive())

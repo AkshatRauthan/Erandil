@@ -1204,3 +1204,155 @@ pub async fn list_positions_with_instruments(
     }
     Ok(out)
 }
+
+/// Atomically adjust available_cash and append a ledger entry (used for FUNDING_RATE / LIQUIDATION).
+pub async fn apply_cash_ledger_event(
+    pool: &PgPool,
+    account_id: Uuid,
+    entry_type: &str,
+    amount: Decimal,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query("SELECT available_cash FROM trading_accounts WHERE id = $1 FOR UPDATE")
+        .bind(account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let cash: Decimal = row.get("available_cash");
+    let new_cash = cash + amount;
+    sqlx::query("UPDATE trading_accounts SET available_cash = $1, updated_at = NOW() WHERE id = $2")
+        .bind(new_cash)
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(account_id)
+    .bind(entry_type)
+    .bind(amount)
+    .bind(new_cash)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Cancel all OPEN/PARTIALLY_FILLED DAY orders for the given exchanges.
+pub async fn cancel_day_orders_for_exchanges(
+    pool: &PgPool,
+    exchanges: &[&str],
+) -> anyhow::Result<Vec<Order>> {
+    let ex_list: Vec<String> = exchanges.iter().map(|s| (*s).to_string()).collect();
+    let rows = sqlx::query(
+        r#"
+        SELECT o.id FROM orders o
+        JOIN instruments i ON i.symbol_id = o.symbol_id
+        WHERE o.time_in_force = 'DAY'
+          AND o.status IN ('OPEN', 'PARTIALLY_FILLED')
+          AND i.exchange = ANY($1)
+        "#,
+    )
+    .bind(&ex_list)
+    .fetch_all(pool)
+    .await?;
+
+    let mut cancelled = Vec::with_capacity(rows.len());
+    for r in rows {
+        let oid: Uuid = r.get("id");
+        if let Some(ord) = cancel_order_db(pool, oid).await? {
+            cancelled.push(ord);
+        }
+    }
+    Ok(cancelled)
+}
+
+/// Settle expired Options & Futures positions (expiry <= CURRENT_DATE) at intrinsic / spot value.
+pub async fn settle_expired_derivatives_db(
+    pool: &PgPool,
+    spot_prices: &std::collections::HashMap<u32, Decimal>,
+) -> anyhow::Result<usize> {
+    let rows = sqlx::query(
+        r#"
+        SELECT p.account_id, p.symbol_id, p.product_type, p.net_qty, p.avg_entry_price, p.realized_pnl,
+               i.asset_class, i.strike, i.option_type, i.expiry
+        FROM positions p
+        JOIN instruments i ON i.symbol_id = p.symbol_id
+        WHERE p.net_qty <> 0
+          AND i.asset_class IN ('OPTION', 'FUTURE')
+          AND i.expiry IS NOT NULL
+          AND i.expiry <= CURRENT_DATE
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut settled_count = 0usize;
+    for r in rows {
+        let account_id: Uuid = r.get("account_id");
+        let symbol_id: i32 = r.get("symbol_id");
+        let product_type: String = r.get("product_type");
+        let net_qty: Decimal = r.get("net_qty");
+        let avg_entry: Decimal = r.get("avg_entry_price");
+        let old_pnl: Decimal = r.get("realized_pnl");
+        let asset_class: String = r.get("asset_class");
+        let strike: Option<Decimal> = r.get("strike");
+        let option_type: Option<String> = r.get("option_type");
+
+        let spot = spot_prices
+            .get(&(symbol_id as u32))
+            .copied()
+            .unwrap_or(avg_entry);
+
+        let settlement_price = if asset_class == "OPTION" {
+            let k = strike.unwrap_or(spot);
+            match option_type.as_deref().map(str::trim) {
+                Some("CE") => (spot - k).max(Decimal::ZERO),
+                Some("PE") => (k - spot).max(Decimal::ZERO),
+                _ => Decimal::ZERO,
+            }
+        } else {
+            spot
+        };
+
+        let cash_delta = (net_qty * settlement_price).round_dp(8);
+        let pnl_delta = ((settlement_price - avg_entry) * net_qty).round_dp(8);
+
+        let mut tx = pool.begin().await?;
+        let acc_row = sqlx::query("SELECT available_cash FROM trading_accounts WHERE id = $1 FOR UPDATE")
+            .bind(account_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let cash: Decimal = acc_row.get("available_cash");
+        let new_cash = cash + cash_delta;
+
+        sqlx::query("UPDATE trading_accounts SET available_cash = $1, updated_at = NOW() WHERE id = $2")
+            .bind(new_cash)
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            "UPDATE positions SET net_qty = 0, avg_entry_price = 0, realized_pnl = $1, updated_at = NOW() WHERE account_id = $2 AND symbol_id = $3 AND product_type = $4",
+        )
+        .bind(old_pnl + pnl_delta)
+        .bind(account_id)
+        .bind(symbol_id)
+        .bind(&product_type)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO ledger_entries (account_id, entry_type, amount, balance_after) VALUES ($1, 'EXPIRY_SETTLEMENT', $2, $3)",
+        )
+        .bind(account_id)
+        .bind(cash_delta)
+        .bind(new_cash)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        settled_count += 1;
+    }
+
+    Ok(settled_count)
+}
