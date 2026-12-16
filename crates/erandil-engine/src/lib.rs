@@ -871,6 +871,7 @@ mod tests {
             parent_order_id: None,
             oco_group_id: None,
             leg_role: None,
+            leverage: None,
             status: OrderStatus::PendingRms,
             reject_reason: None,
             created_at: now,

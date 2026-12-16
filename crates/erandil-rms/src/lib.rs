@@ -36,6 +36,12 @@ pub enum RmsError {
     },
     #[error("invalid order flags: {0}")]
     InvalidOrderFlags(&'static str),
+    #[error("price {price} breaches circuit band [{lower}, {upper}]")]
+    CircuitBreakerViolation {
+        price: Decimal,
+        lower: Decimal,
+        upper: Decimal,
+    },
 }
 
 pub fn compute_fee(notional: Decimal, fee_bps: Decimal) -> Decimal {
@@ -309,6 +315,32 @@ pub fn pre_trade_check(
             ));
         }
 
+    if let Some(lev) = req.leverage {
+        if req.product_type != ProductType::Perp {
+            return Err(RmsError::InvalidOrderFlags(
+                "custom leverage is only supported for PERP orders",
+            ));
+        }
+        if lev < Decimal::ONE || lev > dec!(20) {
+            return Err(RmsError::InvalidOrderFlags(
+                "leverage must be between 1x and 20x",
+            ));
+        }
+    }
+
+    if let (Some(lower), Some(upper), Some(lp)) = (
+        instrument.circuit_lower,
+        instrument.circuit_upper,
+        req.limit_price,
+    ) && (lp < lower || lp > upper)
+    {
+        return Err(RmsError::CircuitBreakerViolation {
+            price: lp,
+            lower,
+            upper,
+        });
+    }
+
     if req.reduce_only {
         let valid_reduction = match req.side {
             Side::Buy => current_position_qty < Decimal::ZERO && req.qty <= current_position_qty.abs(),
@@ -455,11 +487,18 @@ pub fn pre_trade_check(
             }
             Ok(Decimal::ZERO)
         }
-        // Equity MIS (5x intraday) / Crypto Perp (5x default)
+        // Equity MIS (5x intraday) / Crypto Perp (configurable 1x-20x, 5x default)
         (_, _, _) => {
             let ref_price = req.limit_price.unwrap_or(tick.ask);
             let notional = (req.qty * ref_price).round_dp(8);
-            let est_margin = (notional * dec!(0.20)).round_dp(8);
+            let margin_rate = if req.product_type == ProductType::Perp {
+                req.leverage
+                    .map(|l| (Decimal::ONE / l).round_dp(8))
+                    .unwrap_or(dec!(0.20))
+            } else {
+                dec!(0.20)
+            };
+            let est_margin = (notional * margin_rate).round_dp(8);
             let est_fee = compute_fee(notional, DEFAULT_FEE_BPS);
             let required = est_margin + est_fee;
             if available_cash < required {
@@ -535,6 +574,8 @@ mod tests {
             expiry: None,
             strike: None,
             option_type: None,
+            circuit_lower: None,
+            circuit_upper: None,
         }
     }
 
@@ -574,6 +615,7 @@ mod tests {
             trail_offset: None,
             trail_is_percent: false,
             disclosed_qty: None,
+            leverage: None,
         };
         let res = pre_trade_check(
             &req,
@@ -606,6 +648,7 @@ mod tests {
             trail_offset: None,
             trail_is_percent: false,
             disclosed_qty: None,
+            leverage: None,
         };
         let res = pre_trade_check(
             &req,
@@ -655,6 +698,7 @@ mod tests {
             trail_offset: None,
             trail_is_percent: false,
             disclosed_qty: None,
+            leverage: None,
         };
         let res = pre_trade_check(&req, &sample_instrument(), Some(&tick), dec!(100000), dec!(2), now);
         assert!(matches!(res, Err(RmsError::ReduceOnlyViolation { .. })));
@@ -684,6 +728,8 @@ mod tests {
             expiry: None,
             strike: Some(dec!(24000)),
             option_type: Some(erandil_domain::OptionType::Ce),
+            circuit_lower: None,
+            circuit_upper: None,
         };
         let mut short_call = long_call.clone();
         short_call.symbol_id = SymbolId(11);
@@ -706,6 +752,7 @@ mod tests {
             trail_offset: None,
             trail_is_percent: false,
             disclosed_qty: None,
+            leverage: None,
         };
 
         let (naked, is_hedged_naked) = compute_hedged_option_margin(&req, &short_call, &tick, &[]);
@@ -725,5 +772,46 @@ mod tests {
             compute_hedged_option_margin(&req, &short_call, &tick, &[(long_pos, long_call)]);
         assert!(is_hedged);
         assert!(hedged < naked / dec!(5), "hedged={hedged} should be << naked={naked}");
+    }
+
+    #[test]
+    fn enforces_perp_leverage_and_equity_circuit_bands() {
+        let now = Utc::now();
+        let tick = sample_tick(now);
+        let mut inst = sample_instrument();
+        inst.circuit_lower = Some(dec!(45000));
+        inst.circuit_upper = Some(dec!(55000));
+
+        // 1. Out-of-band limit price rejected
+        let oob = PlaceOrderRequest {
+            account_id: Uuid::new_v4(),
+            symbol_id: SymbolId(1),
+            idempotency_key: Uuid::new_v4(),
+            side: Side::Buy,
+            order_type: OrderType::Limit,
+            product_type: ProductType::Perp,
+            qty: dec!(1),
+            limit_price: Some(dec!(60000)),
+            trigger_price: None,
+            time_in_force: TimeInForce::Day,
+            post_only: false,
+            reduce_only: false,
+            trail_offset: None,
+            trail_is_percent: false,
+            disclosed_qty: None,
+            leverage: Some(dec!(10)),
+        };
+        assert!(matches!(
+            pre_trade_check(&oob, &inst, Some(&tick), dec!(100000), dec!(0), now),
+            Err(RmsError::CircuitBreakerViolation { .. })
+        ));
+
+        // 2. 20x leverage uses 5% margin + fee instead of 20%
+        let mut lev20 = oob;
+        lev20.limit_price = Some(dec!(50000));
+        lev20.leverage = Some(dec!(20));
+        let margin20 = pre_trade_check(&lev20, &inst, Some(&tick), dec!(100000), dec!(0), now).unwrap();
+        // 50000 * 0.05 + 50 fee = 2550
+        assert_eq!(margin20, dec!(2550));
     }
 }

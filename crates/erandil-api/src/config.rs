@@ -4,6 +4,7 @@ pub struct AppConfig {
     pub redis_url: String,
     pub bind_addr: String,
     pub jwt_secret: String,
+    pub admin_api_key: String,
     pub require_auth: bool,
     pub resend_api_key: Option<String>,
 }
@@ -18,6 +19,8 @@ impl AppConfig {
                 .unwrap_or_else(|_| "0.0.0.0:8080".to_string()),
             jwt_secret: std::env::var("ERANDIL_JWT_SECRET")
                 .unwrap_or_else(|_| "erandil-dev-jwt-secret-change-in-prod".to_string()),
+            admin_api_key: std::env::var("ERANDIL_ADMIN_KEY")
+                .unwrap_or_else(|_| "erandil-dev-admin-key".to_string()),
             require_auth: std::env::var("ERANDIL_REQUIRE_AUTH").as_deref() == Ok("true"),
             resend_api_key: std::env::var("RESEND_API_KEY")
                 .ok()

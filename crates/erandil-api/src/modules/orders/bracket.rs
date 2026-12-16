@@ -45,6 +45,7 @@ pub async fn spawn_bracket_or_cover_legs(
             parent_order_id: Some(entry.id),
             oco_group_id,
             leg_role: Some("BRACKET_TARGET".to_string()),
+            leverage: None,
             status: OrderStatus::Open,
             reject_reason: None,
             created_at: now,
@@ -91,6 +92,7 @@ pub async fn spawn_bracket_or_cover_legs(
             } else {
                 "COVER_SL".to_string()
             }),
+            leverage: None,
             status: OrderStatus::Open,
             reject_reason: None,
             created_at: now,

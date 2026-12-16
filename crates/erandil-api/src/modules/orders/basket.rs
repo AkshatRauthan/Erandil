@@ -82,6 +82,7 @@ pub async fn execute_basket_order(
             trail_offset: None,
             trail_is_percent: false,
             disclosed_qty: None,
+            leverage: None,
         };
         let (est_margin, _) = pre_trade_check_with_hedges(
             &pre_req,
@@ -167,6 +168,7 @@ pub async fn execute_basket_order(
             trail_offset: None,
             trail_is_percent: false,
             disclosed_qty: None,
+            leverage: None,
         };
 
         let latest_tick = target_engine.latest_quote(symbol_id);
@@ -206,6 +208,7 @@ pub async fn execute_basket_order(
             parent_order_id: None,
             oco_group_id: None,
             leg_role: Some(format!("BASKET_LEG_{}", idx + 1)),
+            leverage: None,
             status: OrderStatus::Open,
             reject_reason: None,
             created_at: now,

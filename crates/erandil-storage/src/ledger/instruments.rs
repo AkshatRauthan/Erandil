@@ -22,6 +22,8 @@ fn row_to_instrument(r: &sqlx::postgres::PgRow) -> Instrument {
             "PE" => Some(OptionType::Pe),
             _ => None,
         }),
+        circuit_lower: r.try_get("circuit_lower").ok().flatten(),
+        circuit_upper: r.try_get("circuit_upper").ok().flatten(),
     }
 }
 
@@ -40,7 +42,7 @@ fn row_to_position(r: &sqlx::postgres::PgRow) -> Position {
 
 pub async fn get_instrument(pool: &PgPool, symbol_id: SymbolId) -> anyhow::Result<Option<Instrument>> {
     let row = sqlx::query(
-        "SELECT symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, expiry, strike, option_type FROM instruments WHERE symbol_id = $1",
+        "SELECT symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, expiry, strike, option_type, circuit_lower, circuit_upper FROM instruments WHERE symbol_id = $1",
     )
     .bind(symbol_id.0 as i32)
     .fetch_optional(pool)
@@ -93,7 +95,7 @@ pub async fn list_positions_with_instruments(
         SELECT p.account_id, p.symbol_id, p.product_type, p.net_qty, p.avg_entry_price,
                p.realized_pnl, p.blocked_margin, p.updated_at,
                i.instrument_key, i.exchange, i.symbol, i.asset_class, i.lot_size,
-               i.tick_size, i.expiry, i.strike, i.option_type
+               i.tick_size, i.expiry, i.strike, i.option_type, i.circuit_lower, i.circuit_upper
         FROM positions p
         INNER JOIN instruments i ON i.symbol_id = p.symbol_id
         WHERE p.account_id = $1 AND p.net_qty <> 0

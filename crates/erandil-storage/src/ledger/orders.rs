@@ -31,6 +31,7 @@ pub(crate) fn row_to_order(r: &sqlx::postgres::PgRow) -> Order {
         parent_order_id: r.try_get("parent_order_id").ok().flatten(),
         oco_group_id: r.try_get("oco_group_id").ok().flatten(),
         leg_role: r.try_get("leg_role").ok().flatten(),
+        leverage: r.try_get("leverage").ok().flatten(),
         status: parse_status(r.get("status")),
         reject_reason: r.get("reject_reason"),
         created_at: r.get("created_at"),
@@ -87,8 +88,8 @@ pub async fn reserve_order_margin(
 
     sqlx::query(
         r#"
-        INSERT INTO orders (id, account_id, symbol_id, idempotency_key, side, order_type, product_type, qty, filled_qty, limit_price, trigger_price, time_in_force, post_only, reduce_only, trail_offset, trail_is_percent, high_water_mark, disclosed_qty, parent_order_id, oco_group_id, leg_role, status, reserved_margin, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+        INSERT INTO orders (id, account_id, symbol_id, idempotency_key, side, order_type, product_type, qty, filled_qty, limit_price, trigger_price, time_in_force, post_only, reduce_only, trail_offset, trail_is_percent, high_water_mark, disclosed_qty, parent_order_id, oco_group_id, leg_role, leverage, status, reserved_margin, created_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
         "#,
     )
     .bind(order.id)
@@ -111,6 +112,7 @@ pub async fn reserve_order_margin(
     .bind(order.parent_order_id)
     .bind(order.oco_group_id)
     .bind(&order.leg_role)
+    .bind(order.leverage)
     .bind(status_str(OrderStatus::Open))
     .bind(reserved_margin)
     .bind(order.created_at)

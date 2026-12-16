@@ -30,6 +30,7 @@ pub struct AppState {
     pub replay_tick_tx: broadcast::Sender<MarketTick>,
     pub replay_sessions: Arc<DashMap<Uuid, Arc<ReplayController>>>,
     pub order_rate_limits: Arc<DashMap<Uuid, RateBucket>>,
+    pub auth_rate_limits: Arc<DashMap<String, RateBucket>>,
     pub pending_brackets: PendingBracketMap,
     pub feed_cmd_tx: broadcast::Sender<DynamicFeedCmd>,
     pub yahoo_watched: Arc<RwLock<Vec<(SymbolId, String)>>>,
@@ -43,6 +44,28 @@ pub fn check_order_rate_limit(map: &DashMap<Uuid, RateBucket>, account_id: Uuid)
         tokens: CAPACITY,
         last_refill: now,
     });
+    let elapsed = now.duration_since(entry.last_refill).as_secs_f64();
+    entry.tokens = (entry.tokens + elapsed * REFILL_PER_SEC).min(CAPACITY);
+    entry.last_refill = now;
+    if entry.tokens >= 1.0 {
+        entry.tokens -= 1.0;
+        true
+    } else {
+        false
+    }
+}
+
+/// Brute-force protection for auth/OTP endpoints: max 10 attempts per 60s per email.
+pub fn check_auth_rate_limit(map: &DashMap<String, RateBucket>, key: &str) -> bool {
+    const CAPACITY: f64 = 10.0;
+    const REFILL_PER_SEC: f64 = 10.0 / 60.0;
+    let now = Instant::now();
+    let mut entry = map
+        .entry(key.trim().to_lowercase())
+        .or_insert(RateBucket {
+            tokens: CAPACITY,
+            last_refill: now,
+        });
     let elapsed = now.duration_since(entry.last_refill).as_secs_f64();
     entry.tokens = (entry.tokens + elapsed * REFILL_PER_SEC).min(CAPACITY);
     entry.last_refill = now;

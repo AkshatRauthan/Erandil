@@ -13,7 +13,7 @@ use daemons::{
     settlement::spawn_settlement_and_audit,
 };
 use dashmap::DashMap;
-use erandil_domain::{MarketTick, SymbolId, SymbolInterner};
+use erandil_domain::{MarketTick, OrderBookSnapshot, SymbolId, SymbolInterner};
 use erandil_engine::MatchingEngine;
 use erandil_feed::DynamicFeedCmd;
 use erandil_storage::{
@@ -75,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
 
     let candle_agg = Arc::new(CandleAggregator::new());
     let (tick_tx, _) = broadcast::channel::<MarketTick>(4096);
+    let (depth_tx, _) = broadcast::channel::<OrderBookSnapshot>(2048);
     let (replay_tick_tx, _) = broadcast::channel::<MarketTick>(4096);
     let (feed_cmd_tx, _) = broadcast::channel::<DynamicFeedCmd>(512);
     let yahoo_watched = Arc::new(RwLock::new(Vec::<(SymbolId, String)>::new()));
@@ -86,10 +87,17 @@ async fn main() -> anyhow::Result<()> {
         interner.clone(),
         &default_symbols,
         tick_tx.clone(),
+        depth_tx.clone(),
         feed_cmd_tx.clone(),
         yahoo_watched.clone(),
     );
-    spawn_tick_dispatchers(engine.clone(), candle_agg.clone(), tick_tx.clone(), redis_conn);
+    spawn_tick_dispatchers(
+        engine.clone(),
+        candle_agg.clone(),
+        tick_tx.clone(),
+        depth_tx,
+        redis_conn.clone(),
+    );
     spawn_settlement_and_audit(
         pool.clone(),
         engine.clone(),
@@ -97,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
         replay_tick_tx.clone(),
         pending_brackets.clone(),
         candle_agg,
+        redis_conn,
     );
     spawn_lifecycle_daemons(pool.clone(), engine.clone());
 
@@ -111,6 +120,7 @@ async fn main() -> anyhow::Result<()> {
         replay_tick_tx,
         replay_sessions: Arc::new(DashMap::new()),
         order_rate_limits: Arc::new(DashMap::new()),
+        auth_rate_limits: Arc::new(DashMap::new()),
         pending_brackets,
         feed_cmd_tx,
         yahoo_watched,

@@ -364,3 +364,30 @@ pub async fn settle_expired_derivatives_db(
 
     Ok(settled_count)
 }
+
+pub async fn fetch_unpublished_outbox(
+    pool: &PgPool,
+    limit: i64,
+) -> anyhow::Result<Vec<(i64, serde_json::Value)>> {
+    let rows = sqlx::query(
+        "SELECT id, payload FROM outbox_events WHERE published = FALSE ORDER BY id ASC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.get("id"), r.get("payload")))
+        .collect())
+}
+
+pub async fn mark_outbox_published(pool: &PgPool, ids: &[i64]) -> anyhow::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query("UPDATE outbox_events SET published = TRUE WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

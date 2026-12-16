@@ -1,5 +1,5 @@
 use crate::middleware::auth::extract_bearer_user_id;
-use crate::state::AppState;
+use crate::state::{AppState, check_auth_rate_limit};
 use axum::{
     Json,
     extract::State,
@@ -91,6 +91,12 @@ pub async fn auth_send_otp(
     State(state): State<AppState>,
     Json(body): Json<SendOtpBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !check_auth_rate_limit(&state.auth_rate_limits, &body.email) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many OTP requests; try again shortly".to_string(),
+        ));
+    }
     let (_, code) = create_email_otp(&state.pool, &body.email)
         .await
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
@@ -102,6 +108,12 @@ pub async fn auth_verify_otp(
     State(state): State<AppState>,
     Json(body): Json<VerifyOtpBody>,
 ) -> Result<Json<UserProfile>, (StatusCode, String)> {
+    if !check_auth_rate_limit(&state.auth_rate_limits, &body.email) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many OTP verification attempts; try again shortly".to_string(),
+        ));
+    }
     verify_email_otp(&state.pool, &body.email, &body.code)
         .await
         .map(Json)
@@ -112,6 +124,12 @@ pub async fn auth_login(
     State(state): State<AppState>,
     Json(body): Json<LoginBody>,
 ) -> Result<Json<AuthTokens>, (StatusCode, String)> {
+    if !check_auth_rate_limit(&state.auth_rate_limits, &body.email) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many login attempts; try again shortly".to_string(),
+        ));
+    }
     login_user(
         &state.pool,
         &body.email,

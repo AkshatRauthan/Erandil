@@ -37,6 +37,8 @@ pub struct CreateOrderBody {
     pub bracket_target_price: Option<Decimal>,
     #[serde(default)]
     pub bracket_sl_price: Option<Decimal>,
+    #[serde(default)]
+    pub leverage: Option<Decimal>,
 }
 
 #[derive(Deserialize)]

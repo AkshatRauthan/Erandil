@@ -1,5 +1,9 @@
 use crate::state::AppState;
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
 use chrono::{Timelike, Utc};
 use erandil_domain::{
     AssetClass, Exchange, Instrument, Order, OrderStatus, OrderType, Position, ProductType, Side,
@@ -75,6 +79,7 @@ pub async fn square_off_single_position(
         parent_order_id: None,
         oco_group_id: None,
         leg_role: Some(leg_role.to_string()),
+        leverage: None,
         status: OrderStatus::Open,
         reject_reason: None,
         created_at: now,
@@ -246,8 +251,19 @@ pub async fn run_perp_funding(pool: &PgPool, engine: &MatchingEngine) -> usize {
 
 pub async fn admin_run_lifecycle(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(body): Json<LifecycleRunBody>,
 ) -> Result<Json<LifecycleRunResponse>, (StatusCode, String)> {
+    let provided = headers
+        .get("X-Admin-Key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if provided != state.config.admin_api_key {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "invalid or missing X-Admin-Key".to_string(),
+        ));
+    }
     let affected = match body.task.as_str() {
         "liquidation" => run_liquidation_sweep(&state.pool, &state.engine).await,
         "mis_squareoff" => {

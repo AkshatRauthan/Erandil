@@ -61,6 +61,10 @@ pub struct Instrument {
     pub expiry: Option<NaiveDate>,
     pub strike: Option<Decimal>,
     pub option_type: Option<OptionType>,
+    #[serde(default)]
+    pub circuit_lower: Option<Decimal>,
+    #[serde(default)]
+    pub circuit_upper: Option<Decimal>,
 }
 
 /// Thread-safe bidirectional interner mapping `NSE:RELIANCE` <-> `SymbolId(u32)`.

@@ -1,4 +1,4 @@
-use erandil_domain::{MarketTick, SymbolId, SymbolInterner};
+use erandil_domain::{MarketTick, OrderBookSnapshot, SymbolId, SymbolInterner};
 use erandil_engine::MatchingEngine;
 use erandil_feed::{
     DynamicFeedCmd, MarketFeed,
@@ -97,16 +97,18 @@ pub fn spawn_market_feeds(
     interner: Arc<SymbolInterner>,
     default_symbols: &[&str],
     tick_tx: broadcast::Sender<MarketTick>,
+    depth_tx: broadcast::Sender<OrderBookSnapshot>,
     feed_cmd_tx: broadcast::Sender<DynamicFeedCmd>,
     yahoo_watched: Arc<RwLock<Vec<(SymbolId, String)>>>,
 ) {
-    // Binance Spot
+    // Binance Spot (L1 + L2 @depth20@100ms)
     {
         let feed = BinanceFeed::new(
             default_symbols.iter().map(|s| (*s).to_string()).collect(),
             interner.clone(),
         )
-        .with_commands(feed_cmd_tx.clone());
+        .with_commands(feed_cmd_tx.clone())
+        .with_depth(depth_tx.clone());
         let tx = tick_tx.clone();
         tokio::spawn(async move {
             if let Err(e) = feed.run(tx).await {
@@ -135,12 +137,13 @@ pub fn spawn_market_feeds(
         });
     }
 
-    // Binance USD-M Perpetuals
+    // Binance USD-M Perpetuals (L1 + L2 @depth20@100ms)
     {
         let perp_feed = BinanceFeed::new_futures(
             vec!["btcusdt".to_string(), "ethusdt".to_string()],
             interner.clone(),
-        );
+        )
+        .with_depth(depth_tx);
         let tx = tick_tx.clone();
         tokio::spawn(async move {
             if let Err(e) = perp_feed.run(tx).await {
@@ -190,6 +193,7 @@ pub fn spawn_tick_dispatchers(
     engine: Arc<MatchingEngine>,
     candle_agg: Arc<CandleAggregator>,
     tick_tx: broadcast::Sender<MarketTick>,
+    depth_tx: broadcast::Sender<OrderBookSnapshot>,
     mut redis_conn: redis::aio::ConnectionManager,
 ) {
     // Hot-path tick dispatcher
@@ -206,6 +210,21 @@ pub fn spawn_tick_dispatchers(
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         warn!(skipped, "engine dispatcher lagged on tick broadcast");
                     }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    // L2 depth snapshot dispatcher
+    {
+        let mut drx = depth_tx.subscribe();
+        let engine_ref = engine.clone();
+        tokio::spawn(async move {
+            loop {
+                match drx.recv().await {
+                    Ok(snap) => engine_ref.on_depth(snap),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }

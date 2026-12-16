@@ -2,7 +2,9 @@ use crate::{DynamicFeedCmd, FeedError, MarketFeed};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
-use erandil_domain::{Candle, Exchange, MarketTick, SymbolId, SymbolInterner};
+use erandil_domain::{
+    BookLevel, Candle, Exchange, MarketTick, OrderBookSnapshot, SymbolId, SymbolInterner,
+};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -19,6 +21,7 @@ pub struct BinanceFeed {
     interner: Arc<SymbolInterner>,
     is_futures: bool,
     cmd_tx: Option<broadcast::Sender<DynamicFeedCmd>>,
+    depth_tx: Option<broadcast::Sender<OrderBookSnapshot>>,
 }
 
 impl BinanceFeed {
@@ -28,11 +31,17 @@ impl BinanceFeed {
             interner,
             is_futures: false,
             cmd_tx: None,
+            depth_tx: None,
         }
     }
 
     pub fn with_commands(mut self, cmd_tx: broadcast::Sender<DynamicFeedCmd>) -> Self {
         self.cmd_tx = Some(cmd_tx);
+        self
+    }
+
+    pub fn with_depth(mut self, depth_tx: broadcast::Sender<OrderBookSnapshot>) -> Self {
+        self.depth_tx = Some(depth_tx);
         self
     }
 
@@ -42,14 +51,22 @@ impl BinanceFeed {
             interner,
             is_futures: true,
             cmd_tx: None,
+            depth_tx: None,
         }
     }
 
     fn stream_urls(&self) -> Vec<String> {
+        let include_depth = self.depth_tx.is_some();
         let streams: Vec<String> = self
             .symbols
             .iter()
-            .flat_map(|s| vec![format!("{s}@bookTicker"), format!("{s}@trade")])
+            .flat_map(|s| {
+                let mut v = vec![format!("{s}@bookTicker"), format!("{s}@trade")];
+                if include_depth {
+                    v.push(format!("{s}@depth20@100ms"));
+                }
+                v
+            })
             .collect();
         let query = streams.join("/");
         if self.is_futures {
@@ -122,6 +139,12 @@ impl MarketFeed for BinanceFeed {
                             msg_opt = read.next() => {
                                 match msg_opt {
                                     Some(Ok(Message::Text(text))) => {
+                                        if let Some(ref dtx) = self.depth_tx
+                                            && let Some(snap) =
+                                                parse_depth_message(&text, &self.interner, suffix)
+                                        {
+                                            let _ = dtx.send(snap);
+                                        }
                                         if let Some(tick) = parse_combined_message(
                                             &text,
                                             &self.interner,
@@ -334,6 +357,49 @@ pub async fn fetch_recent_1m_klines(
     Err(FeedError::Http(last_err))
 }
 
+fn parse_levels(arr: Option<&serde_json::Value>) -> Vec<BookLevel> {
+    let Some(items) = arr.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|pair| {
+            let p = pair.get(0)?.as_str()?;
+            let q = pair.get(1)?.as_str()?;
+            Some(BookLevel {
+                price: Decimal::from_str(p).ok()?,
+                qty: Decimal::from_str(q).ok()?,
+            })
+        })
+        .collect()
+}
+
+pub fn parse_depth_message(
+    raw: &str,
+    interner: &SymbolInterner,
+    suffix: &str,
+) -> Option<OrderBookSnapshot> {
+    let msg: CombinedStreamMsg = serde_json::from_str(raw).ok()?;
+    if !msg.stream.contains("@depth") {
+        return None;
+    }
+    let sym_prefix = msg.stream.split('@').next()?.to_uppercase();
+    let key = format!("BINANCE:{sym_prefix}{suffix}");
+    let symbol_id = interner.get_id(&key).unwrap_or_else(|| interner.intern(&key));
+
+    let bids = parse_levels(msg.data.get("bids").or_else(|| msg.data.get("b")));
+    let asks = parse_levels(msg.data.get("asks").or_else(|| msg.data.get("a")));
+    if bids.is_empty() && asks.is_empty() {
+        return None;
+    }
+    Some(OrderBookSnapshot {
+        symbol_id,
+        bids,
+        asks,
+        timestamp: Utc::now(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +418,15 @@ mod tests {
         let t2 = parse_combined_message(tr, &interner, &quotes, "").expect("should parse trade");
         assert_eq!(t2.ltp, Decimal::from_str("95000.75").unwrap());
         assert_eq!(t1.symbol_id, t2.symbol_id);
+    }
+
+    #[test]
+    fn parses_depth20_snapshot() {
+        let interner = SymbolInterner::new();
+        let msg = r#"{"stream":"btcusdt@depth20@100ms","data":{"lastUpdateId":10,"bids":[["95000.00","1.5"],["94999.00","2.0"]],"asks":[["95001.00","0.5"],["95002.00","3.0"]]}}"#;
+        let snap = parse_depth_message(msg, &interner, "").expect("should parse depth");
+        assert_eq!(snap.bids.len(), 2);
+        assert_eq!(snap.asks.len(), 2);
+        assert_eq!(snap.asks[1].price, Decimal::from_str("95002.00").unwrap());
     }
 }

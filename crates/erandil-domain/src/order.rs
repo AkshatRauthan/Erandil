@@ -75,6 +75,8 @@ pub struct PlaceOrderRequest {
     pub trail_is_percent: bool,
     #[serde(default)]
     pub disclosed_qty: Option<Decimal>,
+    #[serde(default)]
+    pub leverage: Option<Decimal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,6 +120,8 @@ pub struct Order {
     pub oco_group_id: Option<Uuid>,
     #[serde(default)]
     pub leg_role: Option<String>,
+    #[serde(default)]
+    pub leverage: Option<Decimal>,
     pub status: OrderStatus,
     pub reject_reason: Option<String>,
     pub created_at: DateTime<Utc>,

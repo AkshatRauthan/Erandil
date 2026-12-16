@@ -4,20 +4,25 @@ use axum::{
         Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use erandil_domain::{MarketTick, Order, SymbolId};
 use erandil_engine::EngineEvent;
+use erandil_storage::{list_accounts_for_user, verify_jwt};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 pub struct WsQuery {
     #[serde(default)]
     pub mode: Option<String>,
+    #[serde(default)]
+    pub token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,14 +49,44 @@ struct WsOrderUpdate<'a> {
 pub async fn ws_stream(
     ws: WebSocketUpgrade,
     Query(q): Query<WsQuery>,
+    headers: HeaderMap,
     State(state): State<AppState>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let bearer = headers
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(|s| s.to_string())
+        .or(q.token);
+
+    let allowed_accounts: Option<HashSet<Uuid>> = match bearer {
+        Some(tok) => {
+            let claims = verify_jwt(&tok, &state.config.jwt_secret)
+                .map_err(|e| (StatusCode::UNAUTHORIZED, e.to_string()))?;
+            let accs = list_accounts_for_user(&state.pool, claims.sub)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Some(accs.into_iter().map(|a| a.id).collect())
+        }
+        None => {
+            if state.config.require_auth {
+                return Err((StatusCode::UNAUTHORIZED, "missing WebSocket token".to_string()));
+            }
+            None
+        }
+    };
+
     let is_replay = q.mode.as_deref() == Some("replay");
-    ws.on_upgrade(move |socket| handle_ws_client(socket, state, is_replay))
+    Ok(ws.on_upgrade(move |socket| handle_ws_client(socket, state, is_replay, allowed_accounts)))
 }
 
 /// Edge-conflated (50ms latest-wins) ticks + immediate execution updates over WebSocket.
-async fn handle_ws_client(socket: WebSocket, state: AppState, is_replay: bool) {
+async fn handle_ws_client(
+    socket: WebSocket,
+    state: AppState,
+    is_replay: bool,
+    allowed_accounts: Option<HashSet<Uuid>>,
+) {
     metrics::gauge!("erandil_ws_active_connections").increment(1.0);
     let (mut sender, mut receiver) = socket.split();
     let mut tick_rx = if is_replay {
@@ -93,6 +128,11 @@ async fn handle_ws_client(socket: WebSocket, state: AppState, is_replay: bool) {
                         EngineEvent::OrderOpened { order } => order,
                         EngineEvent::OrderCancelled { order } => order,
                     };
+                    if let Some(ref allowed) = allowed_accounts
+                        && !allowed.contains(&ord.account_id)
+                    {
+                        continue;
+                    }
                     let msg = WsOrderUpdate {
                         msg_type: "order_update",
                         order: ord,

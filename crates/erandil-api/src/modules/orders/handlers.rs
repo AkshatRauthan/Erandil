@@ -92,6 +92,7 @@ pub async fn place_order(
         trail_offset: body.trail_offset,
         trail_is_percent: body.trail_is_percent,
         disclosed_qty: body.disclosed_qty,
+        leverage: body.leverage,
     };
 
     let target_engine = if account.mode == "REPLAY_SANDBOX" {
@@ -183,6 +184,7 @@ pub async fn place_order(
                 parent_order_id: last_order.as_ref().map(|o| o.id),
                 oco_group_id: None,
                 leg_role: Some(format!("ICEBERG_SLICE_{slice_idx}")),
+                leverage: body.leverage,
                 status: OrderStatus::Open,
                 reject_reason: None,
                 created_at: now,
@@ -249,6 +251,7 @@ pub async fn place_order(
         } else {
             None
         },
+        leverage: body.leverage,
         status: OrderStatus::Open,
         reject_reason: None,
         created_at: now,
@@ -399,6 +402,7 @@ pub async fn modify_order(
         trail_offset: existing.trail_offset,
         trail_is_percent: existing.trail_is_percent,
         disclosed_qty: existing.disclosed_qty,
+        leverage: existing.leverage,
     };
 
     let new_reserved = pre_trade_check(

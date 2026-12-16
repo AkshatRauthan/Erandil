@@ -163,6 +163,7 @@ pub async fn exit_positions(
             trail_offset: None,
             trail_is_percent: false,
             disclosed_qty: None,
+            leverage: None,
         };
 
         let latest_tick = target_engine.latest_quote(pos.symbol_id);
@@ -200,6 +201,7 @@ pub async fn exit_positions(
             parent_order_id: None,
             oco_group_id: None,
             leg_role: Some("POSITION_EXIT".to_string()),
+            leverage: None,
             status: OrderStatus::Open,
             reject_reason: None,
             created_at: now,
@@ -288,6 +290,7 @@ pub async fn reverse_position(
         trail_offset: None,
         trail_is_percent: false,
         disclosed_qty: None,
+        leverage: None,
     };
 
     let reserved = pre_trade_check(
@@ -324,6 +327,7 @@ pub async fn reverse_position(
         parent_order_id: None,
         oco_group_id: None,
         leg_role: Some("POSITION_REVERSE".to_string()),
+        leverage: None,
         status: OrderStatus::Open,
         reject_reason: None,
         created_at: now,

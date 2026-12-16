@@ -8,8 +8,9 @@ use erandil_engine::{EngineEvent, ExecutionOutcome, MatchingEngine};
 use erandil_rms::pre_trade_check;
 use erandil_storage::{
     CandleAggregator, audit_account_invariant, cancel_oco_siblings_db, cancel_order_db,
-    get_account, get_instrument, get_position_qty, list_accounts, list_active_gtt_rules,
-    mark_gtt_triggered, reserve_order_margin, settle_fill, upsert_candles_1m,
+    fetch_unpublished_outbox, get_account, get_instrument, get_position_qty, list_accounts,
+    list_active_gtt_rules, mark_gtt_triggered, mark_outbox_published, reserve_order_margin,
+    settle_fill, upsert_candles_1m,
 };
 use rust_decimal::Decimal;
 use sqlx::PgPool;
@@ -26,6 +27,7 @@ pub fn spawn_settlement_and_audit(
     replay_tick_tx: broadcast::Sender<MarketTick>,
     pending_brackets: PendingBracketMap,
     candle_agg: Arc<CandleAggregator>,
+    mut redis_outbox: redis::aio::ConnectionManager,
 ) {
     // Replay tick dispatcher + settlement
     {
@@ -145,6 +147,7 @@ pub fn spawn_settlement_and_audit(
                         trail_offset: None,
                         trail_is_percent: false,
                         disclosed_qty: None,
+                        leverage: None,
                     };
                     let Ok(reserved) = pre_trade_check(
                         &req,
@@ -180,6 +183,7 @@ pub fn spawn_settlement_and_audit(
                         parent_order_id: None,
                         oco_group_id: None,
                         leg_role: Some("GTT_TRIGGERED".to_string()),
+                        leverage: None,
                         status: OrderStatus::Open,
                         reject_reason: None,
                         created_at: now,
@@ -226,6 +230,39 @@ pub fn spawn_settlement_and_audit(
                         }
                     }
                 }
+            }
+        });
+    }
+
+    // Outbox Relay Worker (drains outbox_events to Redis PubSub every 2s)
+    {
+        let pool_outbox = pool.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                ticker.tick().await;
+                let Ok(rows) = fetch_unpublished_outbox(&pool_outbox, 100).await else {
+                    continue;
+                };
+                if rows.is_empty() {
+                    continue;
+                }
+                let mut published_ids = Vec::with_capacity(rows.len());
+                for (id, payload) in rows {
+                    let msg = payload.to_string();
+                    if redis::cmd("PUBLISH")
+                        .arg("erandil:outbox")
+                        .arg(&msg)
+                        .query_async::<i64>(&mut redis_outbox)
+                        .await
+                        .is_ok()
+                    {
+                        published_ids.push(id);
+                    } else {
+                        break;
+                    }
+                }
+                let _ = mark_outbox_published(&pool_outbox, &published_ids).await;
             }
         });
     }
