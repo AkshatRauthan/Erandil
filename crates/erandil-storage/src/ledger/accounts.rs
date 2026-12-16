@@ -135,6 +135,32 @@ pub async fn list_ledger(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Vec<
         .collect())
 }
 
+pub async fn list_ledger_chronological(
+    pool: &PgPool,
+    account_id: Uuid,
+) -> anyhow::Result<Vec<LedgerEntry>> {
+    let rows = sqlx::query(
+        "SELECT id, account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after, created_at FROM ledger_entries WHERE account_id = $1 ORDER BY id ASC LIMIT 5000",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| LedgerEntry {
+            id: r.get("id"),
+            account_id: r.get("account_id"),
+            ref_order_id: r.get("ref_order_id"),
+            ref_fill_id: r.get("ref_fill_id"),
+            entry_type: r.get("entry_type"),
+            amount: r.get("amount"),
+            balance_after: r.get("balance_after"),
+            created_at: r.get("created_at"),
+        })
+        .collect())
+}
+
 /// Ledger Invariant Auditor: verifies `Initial + RealizedPnL - Fees == Cash + BlockedMargin + OpenCostBasis`.
 pub async fn audit_account_invariant(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Decimal> {
     let acc = get_account(pool, account_id)

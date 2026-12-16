@@ -248,6 +248,32 @@ pub async fn list_fills(pool: &PgPool, account_id: Option<Uuid>) -> anyhow::Resu
         .collect())
 }
 
+pub async fn list_fills_chronological(pool: &PgPool, account_id: Uuid) -> anyhow::Result<Vec<Fill>> {
+    let rows = sqlx::query(
+        "SELECT * FROM fills WHERE account_id = $1 ORDER BY executed_at ASC LIMIT 5000",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| Fill {
+            id: r.get("id"),
+            order_id: r.get("order_id"),
+            account_id: r.get("account_id"),
+            symbol_id: SymbolId(r.get::<i32, _>("symbol_id") as u32),
+            side: parse_side(r.get("side")),
+            qty: r.get("qty"),
+            price: r.get("price"),
+            brokerage: r.get("brokerage"),
+            exchange_fee: r.get("exchange_fee"),
+            taxes: r.get("taxes"),
+            executed_at: r.get("executed_at"),
+        })
+        .collect())
+}
+
 /// Settle expired Options & Futures positions (expiry <= CURRENT_DATE) at intrinsic / spot value.
 pub async fn settle_expired_derivatives_db(
     pool: &PgPool,

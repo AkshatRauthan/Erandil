@@ -9,6 +9,7 @@ erandil-feed = { path = "../erandil-feed" }
 erandil-rms = { path = "../erandil-rms" }
 erandil-engine = { path = "../erandil-engine" }
 erandil-storage = { path = "../erandil-storage" }
+erandil-analytics = { path = "../erandil-analytics" }
 erandil-telemetry = { path = "../erandil-telemetry" }
 tokio.workspace = true
 axum.workspace = true

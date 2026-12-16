@@ -6,6 +6,7 @@ members = [
     "crates/erandil-rms",
     "crates/erandil-engine",
     "crates/erandil-storage",
+    "crates/erandil-analytics",
     "crates/erandil-telemetry",
     "crates/erandil-api",
     "crates/erandil-bench",

@@ -507,6 +507,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "erandil-analytics"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "erandil-domain",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde",
+ "uuid",
+]
+
+[[package]]
 name = "erandil-api"
 version = "0.1.0"
 dependencies = [
@@ -515,6 +527,7 @@ dependencies = [
  "chrono",
  "dashmap",
  "dotenvy",
+ "erandil-analytics",
  "erandil-domain",
  "erandil-engine",
  "erandil-feed",
