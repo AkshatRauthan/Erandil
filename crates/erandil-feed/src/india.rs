@@ -91,8 +91,18 @@ impl MarketFeed for SimulatedNseFeed {
             ("NSE:TCS", 4120.0_f64, 1.00_f64),
             ("NSE:HDFCBANK", 1740.0_f64, 0.25_f64)];
         let mut nifty_spot = 24650.0_f64;
+        let mut nifty_momentum = 0.0_f64;
         let strikes: Vec<i32> = (24400..=24900).step_by(50).collect();
         let mut step: u64 = 0;
+        let mut rng_state: u64 = (Utc::now().timestamp_nanos_opt().unwrap_or(123456789) as u64) | 1;
+
+        let mut next_unit = || -> f64 {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            // [-1.0, 1.0]
+            ((rng_state as f64) / (u64::MAX as f64)) * 2.0 - 1.0
+        };
 
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -100,15 +110,13 @@ impl MarketFeed for SimulatedNseFeed {
             let now = Utc::now();
             let ingest_ts_ns = now.timestamp_nanos_opt().unwrap_or(0);
 
-            // 1. Equities
-            for (idx, (key, price, tick_step)) in equities.iter_mut().enumerate() {
-                let dir = match (step + idx as u64) % 4 {
-                    0 => 1.0,
-                    2 => -1.0,
-                    _ => 0.0,
-                };
-                *price += dir * (*tick_step);
-                let ltp = Decimal::from_f64(*price).unwrap_or(dec!(100)).round_dp(2);
+            // 1. Equities (organic random walk with tick rounding)
+            for (_idx, (key, price, tick_step)) in equities.iter_mut().enumerate() {
+                let shock = next_unit() * (*tick_step) * 2.5;
+                *price = (*price + shock).max(1.0);
+                let ltp = Decimal::from_f64((*price / 0.05).round() * 0.05)
+                    .unwrap_or(dec!(100))
+                    .round_dp(2);
                 let spread = Decimal::from_f64(*tick_step).unwrap_or(dec!(0.05));
                 let _ = tx.send(MarketTick {
                     symbol_id: self.interner.intern(key),
@@ -117,7 +125,8 @@ impl MarketFeed for SimulatedNseFeed {
                     ask: ltp + spread,
                     bid_qty: dec!(250),
                     ask_qty: dec!(250),
-                    last_qty: dec!(25),
+                    last_qty: Decimal::from_u64(10 + (((shock.abs() * 1000.0) as u64) % 90))
+                        .unwrap_or(dec!(25)),
                     volume_24h: Some(dec!(1500000)),
                     open_interest: None,
                     timestamp: now,
@@ -125,19 +134,17 @@ impl MarketFeed for SimulatedNseFeed {
                 });
             }
 
-            // 2. NIFTY50 Spot & NIFTY Future
-            let spot_delta = match step % 6 {
-                0 | 1 => 3.5,
-                3 | 4 => -3.5,
-                _ => 0.0,
-            };
-            nifty_spot += spot_delta;
-            let spot_dec = Decimal::from_f64(nifty_spot).unwrap_or(dec!(24650)).round_dp(2);
+            // 2. NIFTY50 Spot & NIFTY Future (momentum + mean-reverting random walk)
+            let mean_reversion = (24650.0 - nifty_spot) * 0.002;
+            nifty_momentum = nifty_momentum * 0.65 + next_unit() * 4.5 + mean_reversion;
+            nifty_spot = (nifty_spot + nifty_momentum).max(20000.0);
+            let spot_rounded = (nifty_spot / 0.05).round() * 0.05;
+            let spot_dec = Decimal::from_f64(spot_rounded).unwrap_or(dec!(24650)).round_dp(2);
             let _ = tx.send(MarketTick {
                 symbol_id: self.interner.intern("NSE:NIFTY50"),
                 ltp: spot_dec,
-                bid: spot_dec,
-                ask: spot_dec,
+                bid: spot_dec - dec!(0.25),
+                ask: spot_dec + dec!(0.25),
                 bid_qty: dec!(0),
                 ask_qty: dec!(0),
                 last_qty: dec!(0),

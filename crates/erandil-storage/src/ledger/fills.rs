@@ -98,23 +98,54 @@ pub async fn settle_fill(pool: &PgPool, order: &Order, fill: &Fill) -> anyhow::R
 
     let (new_qty, new_avg, new_pnl) = match fill.side {
         Side::Buy => {
-            let nq = old_qty + fill.qty;
-            let avg = if nq > Decimal::ZERO {
-                ((old_qty * old_avg) + (fill.qty * fill.price)) / nq
+            if old_qty >= Decimal::ZERO {
+                let nq = old_qty + fill.qty;
+                let avg = if nq > Decimal::ZERO {
+                    ((old_qty * old_avg) + (fill.qty * fill.price)) / nq
+                } else {
+                    Decimal::ZERO
+                };
+                (nq, avg.round_dp(8), old_pnl)
             } else {
-                Decimal::ZERO
-            };
-            (nq, avg.round_dp(8), old_pnl)
+                // Covering a short position (old_qty < 0)
+                let cover_qty = fill.qty.min(-old_qty);
+                let realized = ((old_avg - fill.price) * cover_qty).round_dp(8);
+                let nq = old_qty + fill.qty;
+                let avg = if nq < Decimal::ZERO {
+                    old_avg
+                } else if nq > Decimal::ZERO {
+                    fill.price
+                } else {
+                    Decimal::ZERO
+                };
+                (nq, avg.round_dp(8), old_pnl + realized)
+            }
         }
         Side::Sell => {
-            let realized = ((fill.price - old_avg) * fill.qty).round_dp(8);
-            let nq = old_qty - fill.qty;
-            let avg = if nq > Decimal::ZERO {
-                old_avg
+            if old_qty <= Decimal::ZERO {
+                // Opening or adding to a short position
+                let nq = old_qty - fill.qty;
+                let abs_nq = -nq;
+                let avg = if abs_nq > Decimal::ZERO {
+                    (((-old_qty) * old_avg) + (fill.qty * fill.price)) / abs_nq
+                } else {
+                    Decimal::ZERO
+                };
+                (nq, avg.round_dp(8), old_pnl)
             } else {
-                Decimal::ZERO
-            };
-            (nq, avg, old_pnl + realized)
+                // Closing a long position (old_qty > 0)
+                let close_qty = fill.qty.min(old_qty);
+                let realized = ((fill.price - old_avg) * close_qty).round_dp(8);
+                let nq = old_qty - fill.qty;
+                let avg = if nq > Decimal::ZERO {
+                    old_avg
+                } else if nq < Decimal::ZERO {
+                    fill.price
+                } else {
+                    Decimal::ZERO
+                };
+                (nq, avg.round_dp(8), old_pnl + realized)
+            }
         }
     };
 

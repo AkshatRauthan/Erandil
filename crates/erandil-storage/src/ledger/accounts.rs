@@ -181,14 +181,30 @@ pub async fn audit_account_invariant(pool: &PgPool, account_id: Uuid) -> anyhow:
     .fetch_one(pool)
     .await?;
 
-    let total_fees: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(brokerage + exchange_fee + taxes), 0) FROM fills WHERE account_id = $1",
+    let last_reset: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(created_at), '1970-01-01T00:00:00Z'::timestamptz) FROM ledger_entries WHERE account_id = $1 AND entry_type = 'RESET'",
     )
     .bind(account_id)
     .fetch_one(pool)
     .await?;
 
-    let lhs = acc.initial_capital + realized_pnl - total_fees;
+    let total_fees: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(brokerage + exchange_fee + taxes), 0) FROM fills WHERE account_id = $1 AND executed_at > $2",
+    )
+    .bind(account_id)
+    .bind(last_reset)
+    .fetch_one(pool)
+    .await?;
+
+    let net_funding: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(amount), 0) FROM ledger_entries WHERE account_id = $1 AND entry_type = 'FUNDING_RATE' AND created_at > $2",
+    )
+    .bind(account_id)
+    .bind(last_reset)
+    .fetch_one(pool)
+    .await?;
+
+    let lhs = acc.initial_capital + realized_pnl + net_funding - total_fees;
     let rhs = acc.available_cash + acc.blocked_margin + open_cost_basis;
     Ok((lhs - rhs).abs().round_dp(6))
 }

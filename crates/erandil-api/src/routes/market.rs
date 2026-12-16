@@ -10,14 +10,14 @@ use erandil_domain::{
 };
 use erandil_feed::{
     DynamicFeedCmd,
-    binance::fetch_recent_1m_klines,
+    binance::fetch_binance_klines_before,
     replay::{ReplayController, ReplaySessionInfo},
     us::{AlpacaConfig, fetch_alpaca_1m_bars},
     yahoo::{fetch_yahoo_1m_candles, to_yahoo_symbol},
 };
 use erandil_storage::{
-    SearchInstrumentRow, bulk_upsert_catalog, get_instrument, query_candles, search_instruments,
-    upsert_candles_1m,
+    SearchInstrumentRow, bulk_upsert_catalog, get_instrument, query_candles, query_candles_before,
+    search_instruments, upsert_candles_1m,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -37,6 +37,8 @@ pub struct CandleQuery {
     pub interval: String,
     #[serde(default = "default_limit")]
     pub limit: i64,
+    #[serde(default)]
+    pub before: Option<i64>,
 }
 
 fn default_interval() -> String {
@@ -247,41 +249,72 @@ pub async fn get_candles(
     Query(q): Query<CandleQuery>,
 ) -> Result<Json<Vec<Candle>>, (StatusCode, String)> {
     let sid = SymbolId(q.symbol_id);
-    let mut candles = query_candles(&state.pool, sid, &q.interval, q.limit)
+    let before_dt = q
+        .before
+        .and_then(|sec| chrono::DateTime::from_timestamp(sec, 0));
+    let mut candles = query_candles_before(&state.pool, sid, &q.interval, q.limit, before_dt)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    if candles.is_empty()
-        && let Ok(Some(inst)) = get_instrument(&state.pool, sid).await {
-            let fetched = match inst.exchange {
-                Exchange::Binance => {
-                    let sym = inst.symbol.trim_end_matches("_PERP");
-                    fetch_recent_1m_klines(sym, sid, 200).await.ok()
+    let needs_backfill = candles.is_empty()
+        || (q.interval != "1m" && candles.len() < 30)
+        || (q.before.is_some() && candles.len() < 50);
+
+    if needs_backfill && let Ok(Some(inst)) = get_instrument(&state.pool, sid).await {
+        let end_ms = q.before.map(|sec| sec * 1000 - 1);
+        match inst.exchange {
+            Exchange::Binance => {
+                let is_perp = inst.symbol.ends_with("_PERP");
+                if let Ok(bars) =
+                    fetch_binance_klines_before(&inst.symbol, sid, &q.interval, 1000, is_perp, end_ms)
+                        .await
+                    && !bars.is_empty()
+                {
+                    if q.interval == "1m" {
+                        let pool_bg = state.pool.clone();
+                        let bars_bg = bars.clone();
+                        tokio::spawn(async move {
+                            let _ = upsert_candles_1m(&pool_bg, &bars_bg).await;
+                        });
+                    }
+                    candles = bars;
                 }
-                Exchange::Nasdaq | Exchange::Nyse => {
-                    if let Some(cfg) = AlpacaConfig::from_env() {
-                        fetch_alpaca_1m_bars(&cfg, &[inst.symbol.as_str()], &state.interner, 200)
+            }
+            Exchange::Nasdaq | Exchange::Nyse => {
+                if q.before.is_none()
+                    && candles.is_empty()
+                    && let Some(cfg) = AlpacaConfig::from_env()
+                    && let Ok(bars) =
+                        fetch_alpaca_1m_bars(&cfg, &[inst.symbol.as_str()], &state.interner, 500)
                             .await
-                            .ok()
-                    } else {
-                        None
+                    && !bars.is_empty()
+                {
+                    let pool_bg = state.pool.clone();
+                    let bars_bg = bars.clone();
+                    tokio::spawn(async move {
+                        let _ = upsert_candles_1m(&pool_bg, &bars_bg).await;
+                    });
+                    candles = bars;
+                }
+            }
+            Exchange::Nse | Exchange::Bse => {
+                if q.before.is_none() && candles.is_empty() {
+                    let ysym = to_yahoo_symbol(&inst.symbol, &inst.exchange.to_string());
+                    if let Ok((bars, _)) = fetch_yahoo_1m_candles(&ysym, sid).await
+                        && !bars.is_empty()
+                    {
+                        let pool_bg = state.pool.clone();
+                        let bars_bg = bars.clone();
+                        tokio::spawn(async move {
+                            let _ = upsert_candles_1m(&pool_bg, &bars_bg).await;
+                        });
+                        candles = bars;
                     }
                 }
-                Exchange::Nse | Exchange::Bse => {
-                    let ysym = to_yahoo_symbol(&inst.symbol, &inst.exchange.to_string());
-                    fetch_yahoo_1m_candles(&ysym, sid).await.ok().map(|(c, _)| c)
-                }
-                _ => None,
-            };
-
-            if let Some(bars) = fetched
-                && !bars.is_empty() {
-                    let _ = upsert_candles_1m(&state.pool, &bars).await;
-                    candles = query_candles(&state.pool, sid, &q.interval, q.limit)
-                        .await
-                        .unwrap_or(bars);
-                }
+            }
+            _ => {}
         }
+    }
 
     Ok(Json(candles))
 }

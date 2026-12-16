@@ -2,7 +2,7 @@ use erandil_domain::{MarketTick, OrderBookSnapshot, SymbolId, SymbolInterner};
 use erandil_engine::MatchingEngine;
 use erandil_feed::{
     DynamicFeedCmd, MarketFeed,
-    binance::{BinanceFeed, fetch_recent_1m_klines},
+    binance::{BinanceFeed, fetch_binance_klines, fetch_recent_1m_klines},
     catalog::{fetch_alpaca_us_catalog, fetch_binance_spot_catalog},
     india::SimulatedNseFeed,
     us::{AlpacaConfig, AlpacaFeed, SimulatedUsFeed, fetch_alpaca_1m_bars},
@@ -78,13 +78,26 @@ pub fn spawn_catalog_and_backfill(
         });
     }
 
-    // Historical 1m kline backfill
+    // Historical 1m kline backfill (Spot + Futures Perps)
+    let interner_bf = interner.clone();
     tokio::spawn(async move {
         for (symbol_id, sym) in seeded {
-            if let Ok(candles) = fetch_recent_1m_klines(&sym, symbol_id, 200).await {
+            if let Ok(candles) = fetch_recent_1m_klines(&sym, symbol_id, 500).await {
                 let count = candles.len();
                 if upsert_candles_1m(&pool, &candles).await.is_ok() {
                     info!(symbol = %sym, count, "backfilled 1m candles into TimescaleDB");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        for perp in ["BTCUSDT_PERP", "ETHUSDT_PERP"] {
+            let key = format!("BINANCE:{perp}");
+            if let Some(sid) = interner_bf.get_id(&key)
+                && let Ok(candles) = fetch_binance_klines(perp, sid, "1m", 500, true).await
+            {
+                let count = candles.len();
+                if upsert_candles_1m(&pool, &candles).await.is_ok() {
+                    info!(symbol = %perp, count, "backfilled perp 1m candles into TimescaleDB");
                 }
             }
             tokio::time::sleep(Duration::from_millis(200)).await;

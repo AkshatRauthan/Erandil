@@ -133,9 +133,17 @@ impl MarketFeed for BinanceFeed {
                     info!(feed = self.name(), "connected to Binance public stream");
                     backoff_secs = 1;
                     let (mut write, mut read) = ws_stream.split();
+                    let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
+                    ping_interval.tick().await;
 
                     loop {
                         tokio::select! {
+                            _ = ping_interval.tick() => {
+                                if write.send(Message::Ping(Vec::new().into())).await.is_err() {
+                                    warn!(feed = self.name(), "WebSocket ping failed; reconnecting");
+                                    break;
+                                }
+                            }
                             msg_opt = read.next() => {
                                 match msg_opt {
                                     Some(Ok(Message::Text(text))) => {
@@ -182,8 +190,16 @@ impl MarketFeed for BinanceFeed {
                             } => {
                                 if let Ok(cmd) = cmd_res {
                                     let (method, sym_opt) = match cmd {
-                                        DynamicFeedCmd::Subscribe { exchange: Exchange::Binance, symbol } => ("SUBSCRIBE", Some(symbol)),
-                                        DynamicFeedCmd::Unsubscribe { exchange: Exchange::Binance, symbol } => ("UNSUBSCRIBE", Some(symbol)),
+                                        DynamicFeedCmd::Subscribe { exchange: Exchange::Binance, symbol }
+                                            if symbol.ends_with("_PERP") == self.is_futures =>
+                                        {
+                                            ("SUBSCRIBE", Some(symbol))
+                                        }
+                                        DynamicFeedCmd::Unsubscribe { exchange: Exchange::Binance, symbol }
+                                            if symbol.ends_with("_PERP") == self.is_futures =>
+                                        {
+                                            ("UNSUBSCRIBE", Some(symbol))
+                                        }
                                         _ => ("", None),
                                     };
                                     if let Some(sym) = sym_opt {
@@ -229,6 +245,9 @@ fn parse_combined_message(
         let bt: BookTickerPayload = serde_json::from_value(envelope.data).ok()?;
         let bid = Decimal::from_str(&bt.b).ok()?;
         let ask = Decimal::from_str(&bt.a).ok()?;
+        if bid <= Decimal::ZERO || ask <= Decimal::ZERO {
+            return None;
+        }
         let bq = Decimal::from_str(&bt.bid_qty).ok()?;
         let aq = Decimal::from_str(&bt.ask_qty).ok()?;
 
@@ -295,19 +314,57 @@ pub async fn fetch_recent_1m_klines(
     symbol_id: SymbolId,
     limit: u16,
 ) -> Result<Vec<Candle>, FeedError> {
-    let sym = symbol.to_uppercase();
+    fetch_binance_klines(symbol, symbol_id, "1m", limit, false).await
+}
+
+/// Fetch historical klines for any Binance Spot or Futures (`is_futures = true`) symbol and interval.
+pub async fn fetch_binance_klines(
+    symbol: &str,
+    symbol_id: SymbolId,
+    interval: &str,
+    limit: u16,
+    is_futures: bool,
+) -> Result<Vec<Candle>, FeedError> {
+    fetch_binance_klines_before(symbol, symbol_id, interval, limit, is_futures, None).await
+}
+
+/// Fetch historical klines ending before `end_time_ms` (Unix milliseconds) for infinite scroll pagination.
+pub async fn fetch_binance_klines_before(
+    symbol: &str,
+    symbol_id: SymbolId,
+    interval: &str,
+    limit: u16,
+    is_futures: bool,
+    end_time_ms: Option<i64>,
+) -> Result<Vec<Candle>, FeedError> {
+    let sym = symbol.trim_end_matches("_PERP").to_uppercase();
     let limit = limit.clamp(1, 1000);
+    let interval = match interval {
+        "1m" | "5m" | "15m" | "1h" | "1d" => interval,
+        _ => "1m",
+    };
+    let end_qs = end_time_ms
+        .map(|ms| format!("&endTime={ms}"))
+        .unwrap_or_default();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| FeedError::Http(e.to_string()))?;
 
-    let endpoints = [
-        format!("https://api.binance.com/api/v3/klines?symbol={sym}&interval=1m&limit={limit}"),
-        format!(
-            "https://data-api.binance.vision/api/v3/klines?symbol={sym}&interval=1m&limit={limit}"
-        ),
-    ];
+    let endpoints = if is_futures {
+        vec![format!(
+            "https://fapi.binance.com/fapi/v1/klines?symbol={sym}&interval={interval}&limit={limit}{end_qs}"
+        )]
+    } else {
+        vec![
+            format!(
+                "https://api.binance.com/api/v3/klines?symbol={sym}&interval={interval}&limit={limit}{end_qs}"
+            ),
+            format!(
+                "https://data-api.binance.vision/api/v3/klines?symbol={sym}&interval={interval}&limit={limit}{end_qs}"
+            ),
+        ]
+    };
 
     let mut last_err = String::new();
     for url in endpoints {

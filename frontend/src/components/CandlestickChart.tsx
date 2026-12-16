@@ -1,0 +1,946 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, Minimize2, X } from 'lucide-react';
+import {
+  createChart,
+  ColorType,
+  CrosshairMode,
+  LineStyle,
+  PriceScaleMode,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type UTCTimestamp,
+  type CandlestickData,
+  type HistogramData,
+} from 'lightweight-charts';
+import { api } from '../api/client';
+import { useMarketStore, useToastStore } from '../stores/useMarketStore';
+import { formatMoney } from '../utils/format';
+import {
+  getDefaultProductForSegment,
+  getInstrumentSegment,
+  getProductsForSegment,
+} from '../utils/segment';
+import {
+  computeBollinger,
+  computeEma,
+  computeSma,
+  computeVwap,
+  toHeikinAshi,
+  type OhlcvBar,
+} from '../utils/indicators';
+
+interface CandlestickChartProps {
+  symbolId: number;
+  instrumentKey: string;
+}
+
+const INTERVALS = ['1m', '5m', '15m', '1h', '1d'] as const;
+type ChartMode = 'candles' | 'heikin' | 'line' | 'area';
+type IndicatorKey = 'ema9' | 'ema21' | 'sma50' | 'bb' | 'vwap';
+
+export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const lineSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const areaSeriesRef = useRef<ISeriesApi<'Area'> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
+
+  const ema9Ref = useRef<ISeriesApi<'Line'> | null>(null);
+  const ema21Ref = useRef<ISeriesApi<'Line'> | null>(null);
+  const sma50Ref = useRef<ISeriesApi<'Line'> | null>(null);
+  const bbUpperRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const bbMidRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const bbLowerRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const vwapRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+
+  const barsRef = useRef<OhlcvBar[]>([]);
+  const loadingMoreRef = useRef(false);
+  const hasMoreRef = useRef(true);
+  const symbolIdRef = useRef(symbolId);
+
+  const [interval, setInterval] = useState<(typeof INTERVALS)[number]>('1m');
+  const intervalRef = useRef(interval);
+  const [chartMode, setChartMode] = useState<ChartMode>('candles');
+  const [indicators, setIndicators] = useState<Record<IndicatorKey, boolean>>({
+    ema9: true,
+    ema21: true,
+    sma50: false,
+    bb: false,
+    vwap: false,
+  });
+  const [logScale, setLogScale] = useState(false);
+  const [magnet, setMagnet] = useState(true);
+  const [isFloating, setIsFloating] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [legendBar, setLegendBar] = useState<OhlcvBar | null>(null);
+
+  // Floating window quick-trade bar state
+  const segment = getInstrumentSegment(instrumentKey);
+  const allowedProducts = getProductsForSegment(segment);
+  const [qtProduct, setQtProduct] = useState(() => getDefaultProductForSegment(segment));
+  const [qtOrderType, setQtOrderType] = useState<'MARKET' | 'LIMIT'>('MARKET');
+  const [qtQty, setQtQty] = useState(() => (segment === 'CRYPTO' ? '0.05' : '1'));
+  const [qtLimitPrice, setQtLimitPrice] = useState('');
+  const [qtSubmitting, setQtSubmitting] = useState(false);
+
+  symbolIdRef.current = symbolId;
+  intervalRef.current = interval;
+
+  const liveTick = useMarketStore((s) => s.ticks[symbolId]);
+  const positions = useMarketStore((s) => s.positions);
+  const orders = useMarketStore((s) => s.orders);
+  const accounts = useMarketStore((s) => s.accounts);
+  const activeAccountId = useMarketStore((s) => s.activeAccountId);
+  const instrumentMetaById = useMarketStore((s) => s.instrumentMetaById);
+  const refreshAccountState = useMarketStore((s) => s.refreshAccountState);
+  const pushToast = useToastStore((s) => s.push);
+
+  const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
+  const lotSize = instrumentMetaById[symbolId]?.lot_size ?? '1';
+
+  useEffect(() => {
+    setQtProduct(getDefaultProductForSegment(segment));
+    setQtQty(segment === 'CRYPTO' ? '0.05' : lotSize);
+  }, [segment, symbolId, lotSize]);
+
+  useEffect(() => {
+    if (!isFloating) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFloating(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFloating]);
+
+  const handleQuickTrade = async (side: 'BUY' | 'SELL') => {
+    if (!activeAccount) {
+      pushToast({ title: 'No active account', tone: 'bear' });
+      return;
+    }
+    setQtSubmitting(true);
+    try {
+      const order = await api.placeOrder({
+        account_id: activeAccount.id,
+        symbol_id: symbolId,
+        side,
+        order_type: qtOrderType,
+        product_type: qtProduct,
+        qty: qtQty,
+        limit_price: qtOrderType === 'LIMIT' ? qtLimitPrice || liveTick?.ltp : null,
+      });
+      pushToast({
+        title: `${order.side} ${instrumentKey} (${order.status})`,
+        detail: `${order.qty} @ ${order.avg_fill_price ?? order.limit_price ?? 'MKT'}`,
+        tone: order.status === 'REJECTED' ? 'bear' : side === 'BUY' ? 'bull' : 'info',
+      });
+      await refreshAccountState();
+    } catch (err) {
+      pushToast({
+        title: 'Quick Order Failed',
+        detail: err instanceof Error ? err.message : 'Error',
+        tone: 'bear',
+      });
+    } finally {
+      setQtSubmitting(false);
+    }
+  };
+
+  const toggleIndicator = (key: IndicatorKey) => {
+    setIndicators((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  // Initialize TradingView Lightweight Chart once
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = createChart(el, {
+      layout: {
+        background: { type: ColorType.Solid, color: '#0B0E14' },
+        textColor: '#848E9C',
+        fontFamily: 'JetBrains Mono, monospace',
+        fontSize: 11,
+      },
+      grid: {
+        vertLines: { color: '#141923' },
+        horzLines: { color: '#141923' },
+      },
+      crosshair: {
+        mode: CrosshairMode.Magnet,
+        vertLine: { color: '#3B82F6', labelBackgroundColor: '#1E2433' },
+        horzLine: { color: '#3B82F6', labelBackgroundColor: '#1E2433' },
+      },
+      rightPriceScale: {
+        borderColor: '#1E2433',
+        scaleMargins: { top: 0.1, bottom: 0.2 },
+      },
+      timeScale: {
+        borderColor: '#1E2433',
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 6,
+      },
+      autoSize: true,
+    });
+
+    const candleSeries = chart.addCandlestickSeries({
+      upColor: '#089981',
+      downColor: '#F23645',
+      borderVisible: false,
+      wickUpColor: '#089981',
+      wickDownColor: '#F23645',
+    });
+
+    const lineSeries = chart.addLineSeries({
+      color: '#3B82F6',
+      lineWidth: 2,
+      visible: false,
+    });
+
+    const areaSeries = chart.addAreaSeries({
+      lineColor: '#3B82F6',
+      topColor: 'rgba(59, 130, 246, 0.30)',
+      bottomColor: 'rgba(59, 130, 246, 0.02)',
+      lineWidth: 2,
+      visible: false,
+    });
+
+    const volumeSeries = chart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: '',
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.84, bottom: 0 },
+    });
+
+    // Indicator overlay series
+    const ema9 = chart.addLineSeries({
+      color: '#F59E0B',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const ema21 = chart.addLineSeries({
+      color: '#3B82F6',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const sma50 = chart.addLineSeries({
+      color: '#A855F7',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const bbUpper = chart.addLineSeries({
+      color: 'rgba(132, 142, 156, 0.6)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const bbMid = chart.addLineSeries({
+      color: 'rgba(132, 142, 156, 0.4)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const bbLower = chart.addLineSeries({
+      color: 'rgba(132, 142, 156, 0.6)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    const vwap = chart.addLineSeries({
+      color: '#EC4899',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    lineSeriesRef.current = lineSeries;
+    areaSeriesRef.current = areaSeries;
+    volumeSeriesRef.current = volumeSeries;
+    ema9Ref.current = ema9;
+    ema21Ref.current = ema21;
+    sma50Ref.current = sma50;
+    bbUpperRef.current = bbUpper;
+    bbMidRef.current = bbMid;
+    bbLowerRef.current = bbLower;
+    vwapRef.current = vwap;
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param.time) {
+        setLegendBar(barsRef.current[barsRef.current.length - 1] ?? null);
+        return;
+      }
+      const t = param.time as number;
+      const found = barsRef.current.find((b) => (b.time as number) === t);
+      if (found) setLegendBar(found);
+    });
+
+    // Lazy-load older historical bars early (pre-fetch at 80 bars from left edge)
+    chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if (!range || range.from >= 80 || loadingMoreRef.current || !hasMoreRef.current) {
+        return;
+      }
+      const curBars = barsRef.current;
+      if (curBars.length === 0) return;
+
+      const oldest = curBars[0].time as number;
+      const reqSym = symbolIdRef.current;
+      const reqIv = intervalRef.current;
+
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+
+      api
+        .getCandles(reqSym, reqIv, 1000, oldest)
+        .then((rows) => {
+          if (symbolIdRef.current !== reqSym || intervalRef.current !== reqIv) return;
+          const byTime = new Map<number, OhlcvBar>();
+          for (const b of barsRef.current) {
+            byTime.set(b.time as number, b);
+          }
+          const prevCount = byTime.size;
+          for (const c of rows) {
+            const t = Math.floor(new Date(c.time).getTime() / 1000);
+            if (t >= oldest) continue;
+            const open = Number(c.open);
+            const high = Number(c.high);
+            const rawLow = Number(c.low);
+            const close = Number(c.close);
+            const low = rawLow <= 0 && open > 0 ? Math.min(open, close) : rawLow;
+            const volume = Number(c.volume);
+            if (
+              Number.isFinite(t) &&
+              Number.isFinite(open) &&
+              Number.isFinite(high) &&
+              Number.isFinite(low) &&
+              Number.isFinite(close)
+            ) {
+              byTime.set(t, {
+                time: t as UTCTimestamp,
+                open,
+                high,
+                low,
+                close,
+                volume: Number.isFinite(volume) ? volume : 0,
+              });
+            }
+          }
+          const addedCount = byTime.size - prevCount;
+          if (addedCount <= 0) {
+            hasMoreRef.current = false;
+            return;
+          }
+          const merged = Array.from(byTime.values()).sort(
+            (a, b) => (a.time as number) - (b.time as number)
+          );
+          // Read live logical range right before prepending so active pan/inertia never snaps back
+          const liveRange = chartRef.current?.timeScale().getVisibleLogicalRange() ?? range;
+          barsRef.current = merged;
+          requestAnimationFrame(() => {
+            if (symbolIdRef.current !== reqSym || intervalRef.current !== reqIv) return;
+            syncAllSeries(merged);
+            chartRef.current?.timeScale().setVisibleLogicalRange({
+              from: liveRange.from + addedCount,
+              to: liveRange.to + addedCount,
+            });
+          });
+        })
+        .catch(() => {
+          hasMoreRef.current = false;
+        })
+        .finally(() => {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        });
+    });
+
+    return () => {
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, []);
+
+  // Sync chart options (log scale & crosshair magnet)
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      crosshair: { mode: magnet ? CrosshairMode.Magnet : CrosshairMode.Normal },
+      rightPriceScale: {
+        mode: logScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
+      },
+    });
+  }, [logScale, magnet]);
+
+  const syncAllSeries = (bars: OhlcvBar[]) => {
+    if (!candleSeriesRef.current || !lineSeriesRef.current || !areaSeriesRef.current || !volumeSeriesRef.current) {
+      return;
+    }
+
+    const isCandleOrHa = chartMode === 'candles' || chartMode === 'heikin';
+    candleSeriesRef.current.applyOptions({ visible: isCandleOrHa });
+    lineSeriesRef.current.applyOptions({ visible: chartMode === 'line' });
+    areaSeriesRef.current.applyOptions({ visible: chartMode === 'area' });
+
+    if (chartMode === 'heikin') {
+      candleSeriesRef.current.setData(toHeikinAshi(bars));
+    } else {
+      const candleData: CandlestickData[] = bars.map((b) => ({
+        time: b.time,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+      }));
+      candleSeriesRef.current.setData(candleData);
+    }
+
+    const lineData = bars.map((b) => ({ time: b.time, value: b.close }));
+    lineSeriesRef.current.setData(lineData);
+    areaSeriesRef.current.setData(lineData);
+
+    const vols: HistogramData[] = bars.map((b) => ({
+      time: b.time,
+      value: b.volume,
+      color: b.close >= b.open ? 'rgba(8, 153, 129, 0.35)' : 'rgba(242, 54, 69, 0.35)',
+    }));
+    volumeSeriesRef.current.setData(vols);
+
+    ema9Ref.current?.applyOptions({ visible: indicators.ema9 });
+    ema9Ref.current?.setData(indicators.ema9 ? computeEma(bars, 9) : []);
+
+    ema21Ref.current?.applyOptions({ visible: indicators.ema21 });
+    ema21Ref.current?.setData(indicators.ema21 ? computeEma(bars, 21) : []);
+
+    sma50Ref.current?.applyOptions({ visible: indicators.sma50 });
+    sma50Ref.current?.setData(indicators.sma50 ? computeSma(bars, 50) : []);
+
+    const bb = indicators.bb ? computeBollinger(bars, 20, 2) : { upper: [], middle: [], lower: [] };
+    bbUpperRef.current?.applyOptions({ visible: indicators.bb });
+    bbMidRef.current?.applyOptions({ visible: indicators.bb });
+    bbLowerRef.current?.applyOptions({ visible: indicators.bb });
+    bbUpperRef.current?.setData(bb.upper);
+    bbMidRef.current?.setData(bb.middle);
+    bbLowerRef.current?.setData(bb.lower);
+
+    vwapRef.current?.applyOptions({ visible: indicators.vwap });
+    vwapRef.current?.setData(indicators.vwap ? computeVwap(bars) : []);
+  };
+
+  // Fetch historical candles on symbolId or interval change
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    hasMoreRef.current = true;
+    loadingMoreRef.current = false;
+    barsRef.current = [];
+    setLegendBar(null);
+
+    api
+      .getCandles(symbolId, interval, 1000)
+      .then((rows) => {
+        if (cancelled) return;
+        const byTime = new Map<number, OhlcvBar>();
+        for (const c of rows) {
+          const t = Math.floor(new Date(c.time).getTime() / 1000);
+          const open = Number(c.open);
+          const high = Number(c.high);
+          const rawLow = Number(c.low);
+          const close = Number(c.close);
+          const low = rawLow <= 0 && open > 0 ? Math.min(open, close) : rawLow;
+          const volume = Number(c.volume);
+          if (
+            Number.isFinite(t) &&
+            Number.isFinite(open) &&
+            Number.isFinite(high) &&
+            Number.isFinite(low) &&
+            Number.isFinite(close)
+          ) {
+            byTime.set(t, {
+              time: t as UTCTimestamp,
+              open,
+              high,
+              low,
+              close,
+              volume: Number.isFinite(volume) ? volume : 0,
+            });
+          }
+        }
+        const bars = Array.from(byTime.values()).sort(
+          (a, b) => (a.time as number) - (b.time as number)
+        );
+        barsRef.current = bars;
+        setLegendBar(bars[bars.length - 1] ?? null);
+        const lastClose = bars[bars.length - 1]?.close ?? 100;
+        const isSubTen = lastClose > 0 && lastClose < 10;
+        candleSeriesRef.current?.applyOptions({
+          priceFormat: isSubTen
+            ? { type: 'price', precision: 4, minMove: 0.0001 }
+            : { type: 'price', precision: 2, minMove: 0.01 },
+        });
+        syncAllSeries(bars);
+        if (bars.length > 120) {
+          chartRef.current?.timeScale().setVisibleLogicalRange({
+            from: bars.length - 120,
+            to: bars.length + 4,
+          });
+        } else {
+          chartRef.current?.timeScale().fitContent();
+        }
+      })
+      .catch(() => {
+        barsRef.current = [];
+        syncAllSeries([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [symbolId, interval]);
+
+  // Re-sync when chartMode or indicators change
+  useEffect(() => {
+    syncAllSeries(barsRef.current);
+  }, [chartMode, indicators]);
+
+  // Update latest bar on live tick
+  useEffect(() => {
+    if (!liveTick || !candleSeriesRef.current) return;
+    const price = Number(liveTick.ltp);
+    if (!Number.isFinite(price)) return;
+
+    const bucketSec =
+      interval === '1m'
+        ? 60
+        : interval === '5m'
+          ? 300
+          : interval === '15m'
+            ? 900
+            : interval === '1h'
+              ? 3600
+              : 86400;
+    const ts = (Math.floor(new Date(liveTick.timestamp).getTime() / 1000 / bucketSec) *
+      bucketSec) as UTCTimestamp;
+
+    const bars = barsRef.current;
+    const last = bars[bars.length - 1];
+    if (last && (ts as number) < (last.time as number)) {
+      return;
+    }
+    if (last && (last.time as number) === (ts as number)) {
+      last.high = Math.max(last.high, price);
+      last.low = Math.min(last.low, price);
+      last.close = price;
+    } else {
+      bars.push({
+        time: ts,
+        open: price,
+        high: price,
+        low: price,
+        close: price,
+        volume: Number(liveTick.last_qty) || 0,
+      });
+    }
+
+    const updated = bars[bars.length - 1];
+    setLegendBar({ ...updated });
+
+    try {
+      if (chartMode === 'candles') {
+        candleSeriesRef.current.update({
+          time: updated.time,
+          open: updated.open,
+          high: updated.high,
+          low: updated.low,
+          close: updated.close,
+        });
+      } else if (chartMode === 'heikin') {
+        candleSeriesRef.current.setData(toHeikinAshi(bars));
+      } else if (chartMode === 'line') {
+        lineSeriesRef.current?.update({ time: updated.time, value: updated.close });
+      } else if (chartMode === 'area') {
+        areaSeriesRef.current?.update({ time: updated.time, value: updated.close });
+      }
+    } catch {
+      // ignore out-of-order tick during symbol switch
+    }
+  }, [liveTick, interval, chartMode]);
+
+  // Draw Position Entry & Open Orders as TradingView Price Lines
+  const activePos = useMemo(
+    () => positions.find((p) => p.symbol_id === symbolId && Number(p.net_qty) !== 0),
+    [positions, symbolId]
+  );
+  const symbolOpenOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.symbol_id === symbolId &&
+          (o.status === 'OPEN' || o.status === 'PARTIALLY_FILLED') &&
+          (o.limit_price || o.trigger_price)
+      ),
+    [orders, symbolId]
+  );
+
+  useEffect(() => {
+    const primary =
+      chartMode === 'line'
+        ? lineSeriesRef.current
+        : chartMode === 'area'
+          ? areaSeriesRef.current
+          : candleSeriesRef.current;
+    if (!primary) return;
+
+    for (const pl of priceLinesRef.current) {
+      try {
+        primary.removePriceLine(pl);
+      } catch {
+        // ignore if series switched
+      }
+    }
+    priceLinesRef.current = [];
+
+    if (activePos) {
+      const qty = Number(activePos.net_qty);
+      const entry = Number(activePos.avg_entry_price);
+      if (entry > 0) {
+        const pl = primary.createPriceLine({
+          price: entry,
+          color: qty > 0 ? '#089981' : '#F23645',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `POS ${qty > 0 ? '+' : ''}${qty}`,
+        });
+        priceLinesRef.current.push(pl);
+      }
+    }
+
+    for (const ord of symbolOpenOrders) {
+      const p = Number(ord.limit_price ?? ord.trigger_price);
+      if (p > 0) {
+        const pl = primary.createPriceLine({
+          price: p,
+          color: ord.side === 'BUY' ? '#3B82F6' : '#F59E0B',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: `${ord.side} ${ord.order_type}`,
+        });
+        priceLinesRef.current.push(pl);
+      }
+    }
+  }, [activePos, symbolOpenOrders, chartMode]);
+
+  const pctChange =
+    legendBar && legendBar.open > 0
+      ? ((legendBar.close - legendBar.open) / legendBar.open) * 100
+      : 0;
+
+  const activeLtp = liveTick ? Number(liveTick.ltp) : 0;
+  const activePosQty = activePos ? Number(activePos.net_qty) : 0;
+  const activePosUpnl =
+    activePos && activeLtp > 0
+      ? (activeLtp - Number(activePos.avg_entry_price)) * activePosQty
+      : 0;
+
+  return (
+    <>
+      {isFloating && (
+        <div
+          className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs"
+          onClick={() => setIsFloating(false)}
+        />
+      )}
+      <div
+        className={
+          isFloating
+            ? 'fixed inset-4 z-50 flex flex-col overflow-hidden rounded-lg border border-[#2C354B] bg-[#0B0E14] shadow-2xl'
+            : 'flex h-full w-full flex-col bg-[#0B0E14]'
+        }
+      >
+      {/* TradingView Top Toolbar */}
+      <div className="border-b border-[#1E2433] bg-[#12161F] px-3 py-1.5 space-y-1.5">
+        {/* Upper Line: Symbol, Timeframes, Chart Types on Left — Magnet, Log, Fit on Right */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-bold text-[#EAECEF] pr-1 truncate">{instrumentKey}</span>
+
+            {/* Timeframes */}
+            <div className="flex items-center gap-0.5 border-l border-[#1E2433] pl-2">
+              {INTERVALS.map((iv) => (
+                <button
+                  key={iv}
+                  type="button"
+                  onClick={() => setInterval(iv)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    interval === iv
+                      ? 'bg-[#3B82F6]/20 text-[#3B82F6]'
+                      : 'text-[#848E9C] hover:bg-[#171C28] hover:text-[#EAECEF]'
+                  }`}
+                >
+                  {iv}
+                </button>
+              ))}
+            </div>
+
+            {/* Chart Types */}
+            <div className="flex items-center gap-0.5 border-l border-[#1E2433] pl-2">
+              {(
+                [
+                  ['candles', 'Candles'],
+                  ['heikin', 'Heikin-Ashi'],
+                  ['line', 'Line'],
+                  ['area', 'Area'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setChartMode(mode)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    chartMode === mode
+                      ? 'bg-[#171C28] text-[#EAECEF] ring-1 ring-[#3B82F6]/40'
+                      : 'text-[#848E9C] hover:text-[#EAECEF]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Right Corner Controls: Magnet, Log, Fit */}
+          <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setMagnet((v) => !v)}
+              className={`rounded border px-2 py-0.5 ${
+                magnet
+                  ? 'border-[#3B82F6]/40 bg-[#3B82F6]/15 text-[#3B82F6]'
+                  : 'border-[#1E2433] text-[#848E9C]'
+              }`}
+            >
+              Magnet
+            </button>
+            <button
+              type="button"
+              onClick={() => setLogScale((v) => !v)}
+              className={`rounded border px-2 py-0.5 ${
+                logScale
+                  ? 'border-[#3B82F6]/40 bg-[#3B82F6]/15 text-[#3B82F6]'
+                  : 'border-[#1E2433] text-[#848E9C]'
+              }`}
+            >
+              Log
+            </button>
+            <button
+              type="button"
+              onClick={() => chartRef.current?.timeScale().fitContent()}
+              className="rounded border border-[#1E2433] px-2 py-0.5 text-[#848E9C] hover:text-[#EAECEF]"
+            >
+              Fit
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsFloating((v) => !v)}
+              title={isFloating ? 'Exit Floating Fullscreen (Esc)' : 'Floating Fullscreen Chart'}
+              className={`flex items-center gap-1 rounded border px-2 py-0.5 ${
+                isFloating
+                  ? 'border-[#F23645]/40 bg-[#F23645]/10 text-[#F23645]'
+                  : 'border-[#1E2433] text-[#848E9C] hover:text-[#EAECEF]'
+              }`}
+            >
+              {isFloating ? (
+                <>
+                  <Minimize2 className="h-3 w-3" />
+                  <span>Exit</span>
+                </>
+              ) : (
+                <Maximize2 className="h-3 w-3" />
+              )}
+            </button>
+            {isFloating && (
+              <button
+                type="button"
+                onClick={() => setIsFloating(false)}
+                title="Close (Esc)"
+                className="rounded border border-[#1E2433] p-0.5 text-[#848E9C] hover:text-[#EAECEF]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Lower Line: Indicators & Status */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 text-[10px]">
+            {(
+              [
+                ['ema9', 'EMA9', '#F59E0B'],
+                ['ema21', 'EMA21', '#3B82F6'],
+                ['sma50', 'SMA50', '#A855F7'],
+                ['bb', 'BB', '#848E9C'],
+                ['vwap', 'VWAP', '#EC4899'],
+              ] as const
+            ).map(([key, label, color]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => toggleIndicator(key)}
+                className={`rounded border px-1.5 py-0.5 font-semibold transition-colors ${
+                  indicators[key]
+                    ? 'border-[#3B82F6]/50 bg-[#171C28] text-[#EAECEF]'
+                    : 'border-[#1E2433] text-[#848E9C] hover:text-[#EAECEF]'
+                }`}
+              >
+                <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: color }} />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {(loading || loadingMore) && (
+            <span className="text-[11px] text-[#848E9C]">
+              {loadingMore ? 'Loading history...' : 'Loading...'}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Canvas + Floating OHLCV Legend */}
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+        {legendBar && (
+          <div className="pointer-events-none absolute left-3 top-2 z-10 flex items-center gap-3 rounded bg-[#0B0E14]/80 px-2.5 py-1 text-[11px] mono backdrop-blur-sm border border-[#1E2433]/60">
+            <span className="text-[#848E9C]">
+              O <strong className="text-[#EAECEF]">{legendBar.open.toFixed(2)}</strong>
+            </span>
+            <span className="text-[#848E9C]">
+              H <strong className="text-[#EAECEF]">{legendBar.high.toFixed(2)}</strong>
+            </span>
+            <span className="text-[#848E9C]">
+              L <strong className="text-[#EAECEF]">{legendBar.low.toFixed(2)}</strong>
+            </span>
+            <span className="text-[#848E9C]">
+              C{' '}
+              <strong className={pctChange >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
+                {legendBar.close.toFixed(2)}
+              </strong>
+            </span>
+            <span className={pctChange >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
+              {pctChange >= 0 ? '+' : ''}
+              {pctChange.toFixed(2)}%
+            </span>
+            <span className="text-[#848E9C]">
+              V <strong className="text-[#EAECEF]">{legendBar.volume.toFixed(0)}</strong>
+            </span>
+          </div>
+        )}
+        <div ref={containerRef} className="absolute inset-0" />
+      </div>
+
+      {/* Floating Window Quick-Trade Footer Bar */}
+      {isFloating && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1E2433] bg-[#12161F] px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold text-[#848E9C]">QUICK TRADE</span>
+            <div className="flex rounded border border-[#1E2433] bg-[#0B0E14] p-0.5">
+              {allowedProducts.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setQtProduct(p)}
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                    qtProduct === p ? 'bg-[#3B82F6]/20 text-[#3B82F6]' : 'text-[#848E9C]'
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+            <select
+              value={qtOrderType}
+              onChange={(e) => setQtOrderType(e.target.value as 'MARKET' | 'LIMIT')}
+              className="rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1 text-xs text-[#EAECEF]"
+            >
+              <option value="MARKET">MARKET</option>
+              <option value="LIMIT">LIMIT</option>
+            </select>
+            <input
+              type="number"
+              step="any"
+              min="0.0001"
+              value={qtQty}
+              onChange={(e) => setQtQty(e.target.value)}
+              placeholder="Qty"
+              className="mono w-24 rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1 text-xs text-[#EAECEF]"
+            />
+            {qtOrderType === 'LIMIT' && (
+              <input
+                type="number"
+                step="any"
+                value={qtLimitPrice}
+                onChange={(e) => setQtLimitPrice(e.target.value)}
+                placeholder={liveTick ? liveTick.ltp : 'Limit Price'}
+                className="mono w-28 rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1 text-xs text-[#EAECEF]"
+              />
+            )}
+            <button
+              type="button"
+              disabled={qtSubmitting}
+              onClick={() => void handleQuickTrade('BUY')}
+              className="rounded bg-[#089981] px-4 py-1 text-xs font-bold text-white hover:bg-[#078470] disabled:opacity-50"
+            >
+              BUY {liveTick ? Number(liveTick.ltp).toFixed(2) : ''}
+            </button>
+            <button
+              type="button"
+              disabled={qtSubmitting}
+              onClick={() => void handleQuickTrade('SELL')}
+              className="rounded bg-[#F23645] px-4 py-1 text-xs font-bold text-white hover:bg-[#D92D3B] disabled:opacity-50"
+            >
+              SELL {liveTick ? Number(liveTick.ltp).toFixed(2) : ''}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-3 text-[11px] mono">
+            {activePos ? (
+              <span className={activePosUpnl >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
+                POS {activePosQty > 0 ? '+' : ''}
+                {activePosQty} ({activePosUpnl >= 0 ? '+' : ''}
+                {formatMoney(activePosUpnl, activeAccount?.currency ?? 'INR')})
+              </span>
+            ) : (
+              <span className="text-[#848E9C]">Position: Flat</span>
+            )}
+            {activeAccount && (
+              <span className="text-[#848E9C]">
+                Avail:{' '}
+                <strong className="text-[#EAECEF]">
+                  {formatMoney(activeAccount.available_cash, activeAccount.currency)}
+                </strong>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      </div>
+    </>
+  );
+}

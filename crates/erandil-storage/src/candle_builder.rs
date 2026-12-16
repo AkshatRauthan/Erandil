@@ -22,6 +22,9 @@ impl CandleAggregator {
 
     /// Update the active 1-minute candle for `tick.symbol_id`.
     pub fn on_tick(&self, tick: &MarketTick) {
+        if tick.ltp <= rust_decimal::Decimal::ZERO {
+            return;
+        }
         let minute_bucket = tick
             .timestamp
             .duration_trunc(TimeDelta::minutes(1))

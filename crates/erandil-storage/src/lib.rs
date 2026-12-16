@@ -425,6 +425,16 @@ pub async fn query_candles(
     interval: &str,
     limit: i64,
 ) -> anyhow::Result<Vec<Candle>> {
+    query_candles_before(pool, symbol_id, interval, limit, None).await
+}
+
+pub async fn query_candles_before(
+    pool: &PgPool,
+    symbol_id: SymbolId,
+    interval: &str,
+    limit: i64,
+    before: Option<chrono::DateTime<chrono::Utc>>,
+) -> anyhow::Result<Vec<Candle>> {
     let bucket = match interval {
         "1m" => "1 minute",
         "5m" => "5 minutes",
@@ -446,6 +456,7 @@ pub async fn query_candles(
             sum(volume) AS volume
         FROM candles_1m
         WHERE symbol_id = $2
+          AND ($4::timestamptz IS NULL OR time < $4)
         GROUP BY bucket
         ORDER BY bucket DESC
         LIMIT $3
@@ -454,6 +465,7 @@ pub async fn query_candles(
     .bind(bucket)
     .bind(symbol_id.0 as i32)
     .bind(limit)
+    .bind(before)
     .fetch_all(pool)
     .await?;
 
