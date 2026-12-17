@@ -13,7 +13,10 @@ use crate::modules::{
         get_analytics_trades, get_crypto_risk, get_equity_curve_advanced, get_fno_stress,
         get_quant_attribution, get_quant_summary,
     },
-    backtest::{list_strategies, run_backtest_handler, save_strategy},
+    backtest::{
+        list_strategies, run_backtest_handler, run_heatmap_2d_handler,
+        run_portfolio_backtest_handler, run_wfa_handler, save_strategy,
+    },
     coach::{
         activate_cooldown, copilot_chat, generate_coaching_report, get_coach_snapshot,
         list_coaching_reports,
@@ -131,6 +134,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/journal/trades/{trade_id}/replay-context", get(get_trade_replay_context))
         .route("/api/v1/journal/analytics/attribution", get(get_journal_attribution))
         .route("/api/v1/backtest/run", post(run_backtest_handler))
+        .route("/api/v1/backtest/wfa", post(run_wfa_handler))
+        .route("/api/v1/backtest/heatmap-2d", post(run_heatmap_2d_handler))
+        .route("/api/v1/backtest/portfolio", post(run_portfolio_backtest_handler))
         .route("/api/v1/backtest/strategies", get(list_strategies).post(save_strategy))
         .route("/api/v1/alerts", get(list_alerts).post(create_alert))
         .route("/api/v1/alerts/history", get(list_alert_history))

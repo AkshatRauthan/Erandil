@@ -19,4 +19,5 @@ Planning and architecture specifications for **Erandil**, an All-Rust real-time 
 13. **[12-sprint1-p0-hardening-plan.md](./12-sprint1-p0-hardening-plan.md)** — Sprint 1 (P0) Plan: Execution Realism (`ExecutionModel`, `LatencyQueue`), Hard Pre-Trade RMS, Feed Resilience, and Settlement/TimescaleDB.
 14. **[13-step2-ai-coach-plan.md](./13-step2-ai-coach-plan.md)** — Step 2 (P1) Plan: AI Behavioral & Quant Trade Coach (`CoachSnapshot`, `TiltSentinel`, Automated Coaching Reports, and Tool-Calling Copilot).
 15. **[14-step3-dev-platform-plan.md](./14-step3-dev-platform-plan.md)** — Step 3 (P1/P2) Plan: API Hardening (Idempotency, Token Bucket, RBAC, OpenAPI 3.1), Standalone Developer Portal, `erandil-py`, and `@erandil/sdk`.
-16. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.
+16. **[15-step4-quant-research-plan.md](./15-step4-quant-research-plan.md)** — Step 4 (P2) Plan: Institutional Quant Research Engine (Walk-Forward Analysis, 2D Parameter Sensitivity Heatmaps, and Multi-Asset Portfolio Basket Backtester).
+17. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.

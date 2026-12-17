@@ -679,4 +679,90 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ message, segment, days }),
     }),
+  runWfa: (body: {
+    symbol: string;
+    anchored?: boolean;
+    is_window_bars?: number;
+    oos_window_bars?: number;
+    objective?: string;
+    param_axes?: Array<{ name: string; values: number[] }>;
+  }) =>
+    rawRequest<{
+      windows: Array<{
+        window_index: number;
+        is_start: string;
+        is_end: string;
+        oos_start: string;
+        oos_end: string;
+        best_params: Record<string, number>;
+        is_annualized_return: number;
+        oos_annualized_return: number;
+        is_sharpe: number;
+        oos_sharpe: number;
+        oos_trades: number;
+      }>;
+      stitched_oos_equity: Array<[string, number]>;
+      stitched_is_equity: Array<[string, number]>;
+      walk_forward_efficiency: number;
+      oos_sharpe: number;
+      oos_max_drawdown_pct: number;
+      verdict: string;
+    }>('/api/v1/backtest/wfa', { method: 'POST', body: JSON.stringify(body) }),
+  runHeatmap2d: (body: {
+    symbol: string;
+    x_param?: string;
+    y_param?: string;
+    x_values: number[];
+    y_values: number[];
+  }) =>
+    rawRequest<{
+      x_param: string;
+      y_param: string;
+      x_values: number[];
+      y_values: number[];
+      cells: Array<{
+        x_val: number;
+        y_val: number;
+        sharpe: number;
+        net_return_pct: number;
+        max_drawdown_pct: number;
+        total_trades: number;
+        plateau_score: number;
+      }>;
+      best_plateau_cell: {
+        x_val: number;
+        y_val: number;
+        sharpe: number;
+        plateau_score: number;
+      } | null;
+    }>('/api/v1/backtest/heatmap-2d', { method: 'POST', body: JSON.stringify(body) }),
+  runPortfolioBacktest: (body: {
+    segment: string;
+    initial_capital: number;
+    max_portfolio_drawdown_pct: number;
+    legs: Array<{
+      leg_id: string;
+      strategy_name: string;
+      symbol: string;
+      weight_pct: number;
+      params?: Record<string, number>;
+    }>;
+  }) =>
+    rawRequest<{
+      combined_equity_curve: Array<[string, number]>;
+      capital_utilization_pct: Array<[string, number]>;
+      leg_ids: string[];
+      correlation_matrix: number[][];
+      portfolio_sharpe: number;
+      portfolio_max_drawdown_pct: number;
+      portfolio_var_95_pct: number;
+      portfolio_cvar_95_pct: number;
+      diversification_ratio: number;
+      rms_halt_event: {
+        timestamp: string;
+        drawdown_pct: number;
+        equity_at_halt: number;
+        reason: string;
+      } | null;
+    }>('/api/v1/backtest/portfolio', { method: 'POST', body: JSON.stringify(body) }),
 };

@@ -10,6 +10,7 @@ rust_decimal = { workspace = true }
 rust_decimal_macros = { workspace = true }
 serde = { workspace = true }
 uuid = { workspace = true }
+rayon = "1.10"
 
 [dev-dependencies]
 serde_json = { workspace = true }

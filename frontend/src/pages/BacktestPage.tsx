@@ -20,6 +20,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { WalkForwardTab } from '../components/backtest/WalkForwardTab';
+import { PortfolioBasketTab } from '../components/backtest/PortfolioBasketTab';
 import { useChartStudyStore } from '../stores/useChartStudyStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import type {
@@ -210,6 +212,7 @@ export function BacktestPage() {
   const [baseline, setBaseline] = useState<BacktestResult | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [tearTab, setTearTab] = useState<'overlay' | 'trades' | 'monthly'>('overlay');
+  const [researchTab, setResearchTab] = useState<'single' | 'wfa' | 'portfolio'>('single');
 
   const chartBoxRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -540,7 +543,40 @@ export function BacktestPage() {
         </div>
       </div>
 
-      {/* Main 2-Column Workspace */}
+      {/* Research Mode Sub-Bar */}
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[#1E2433] bg-[#0F131C] px-3">
+        {[
+          { id: 'single' as const, label: 'Single Backtest' },
+          { id: 'wfa' as const, label: 'Walk-Forward & Heatmap' },
+          { id: 'portfolio' as const, label: 'Portfolio Basket' },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setResearchTab(t.id)}
+            className={`rounded px-3 py-1 text-xs font-semibold ${
+              researchTab === t.id
+                ? 'bg-[#3B82F6]/15 text-[#3B82F6] ring-1 ring-[#3B82F6]/40'
+                : 'text-[#848E9C] hover:text-[#EAECEF]'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {researchTab === 'wfa' ? (
+        <WalkForwardTab
+          symbol={selectedInst?.instrument_key ?? 'NSE:RELIANCE'}
+          onApplyParams={() => setResearchTab('single')}
+        />
+      ) : researchTab === 'portfolio' ? (
+        <PortfolioBasketTab
+          segment={marketSegment}
+          defaultSymbols={segInstruments.slice(0, 4).map((i) => i.instrument_key)}
+        />
+      ) : (
+      /* Main 2-Column Workspace */
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Left Pane: Rule Builder (38%) */}
         <div className="w-[38%] min-w-[420px] overflow-y-auto border-r border-[#1E2433] bg-[#12161F]/50 p-3 space-y-3">
@@ -1103,6 +1139,7 @@ export function BacktestPage() {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

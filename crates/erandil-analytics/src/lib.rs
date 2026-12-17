@@ -3,6 +3,8 @@ pub mod equity_curve;
 pub mod greeks_exposure;
 pub mod journal;
 pub mod metrics;
+pub mod portfolio_backtest;
+pub mod wfa;
 
 pub use equity_curve::{EquityPoint, build_equity_curve};
 pub use greeks_exposure::{
