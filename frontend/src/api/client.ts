@@ -635,4 +635,48 @@ export const api = {
       unlocks_at: string | null;
       consecutive_losses: number;
     }>(`/api/v1/rms/status?segment=${encodeURIComponent(segment)}`),
+  activateCooldown: (segment: string, duration_mins = 15) =>
+    rawRequest<{
+      segment: string;
+      is_locked: boolean;
+      reason: string;
+      unlocks_at: string;
+    }>('/api/v1/rms/cooldown', {
+      method: 'POST',
+      body: JSON.stringify({ segment, duration_mins }),
+    }),
+  listCoachingReports: (segment: string, limit = 20) =>
+    rawRequest<
+      Array<{
+        report_id: string;
+        segment: string;
+        report_type: string;
+        period_start: string;
+        period_end: string;
+        markdown_body: string;
+        action_items: string[];
+        model_used: string;
+        created_at: string;
+      }>
+    >(`/api/v1/coach/reports?segment=${encodeURIComponent(segment)}&limit=${limit}`),
+  generateCoachingReport: (segment: string, report_type: 'DAILY_EOD' | 'WEEKLY_REVIEW' = 'DAILY_EOD') =>
+    rawRequest<{
+      report_id: string;
+      segment: string;
+      report_type: string;
+      markdown_body: string;
+      action_items: string[];
+      created_at: string;
+    }>('/api/v1/coach/reports/generate', {
+      method: 'POST',
+      body: JSON.stringify({ segment, report_type }),
+    }),
+  copilotChat: (message: string, segment: string, days = 30) =>
+    rawRequest<{
+      reply_markdown: string;
+      tools_called: string[];
+    }>('/api/v1/copilot/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message, segment, days }),
+    }),
 };

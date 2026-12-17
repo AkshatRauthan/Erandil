@@ -1,4 +1,5 @@
 pub mod gatekeeper;
+pub mod sentinel;
 
 use chrono::{DateTime, Utc};
 use erandil_domain::{

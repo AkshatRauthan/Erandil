@@ -14,6 +14,10 @@ use crate::modules::{
         get_quant_attribution, get_quant_summary,
     },
     backtest::{list_strategies, run_backtest_handler, save_strategy},
+    coach::{
+        activate_cooldown, copilot_chat, generate_coaching_report, get_coach_snapshot,
+        list_coaching_reports,
+    },
     developer::{
         create_api_key, create_inbound_webhook, create_webhook, delete_webhook, deploy_strategy,
         get_developer_telemetry, get_order_queue_telemetry, get_system_telemetry,
@@ -94,6 +98,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/orders", post(place_order).get(get_orders).delete(cancel_all_orders))
         .route("/api/v1/orders/preview", post(preview_order))
         .route("/api/v1/rms/status", get(get_rms_status))
+        .route("/api/v1/rms/cooldown", post(activate_cooldown))
+        .route("/api/v1/analytics/coach-snapshot", get(get_coach_snapshot))
+        .route("/api/v1/coach/reports", get(list_coaching_reports))
+        .route("/api/v1/coach/reports/generate", post(generate_coaching_report))
+        .route("/api/v1/copilot/chat", post(copilot_chat))
         .route("/api/v1/orders/basket", post(execute_basket_order))
         .route("/api/v1/orders/{id}", patch(modify_order).delete(cancel_order))
         .route("/api/v1/gtt", post(create_gtt_handler).get(list_gtt_handler))

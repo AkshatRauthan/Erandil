@@ -11,6 +11,7 @@ import {
 import {
   Award,
   BookOpen,
+  Bot,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -21,6 +22,7 @@ import {
   Star,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { CopilotDrawer } from '../components/copilot/CopilotDrawer';
 import { useMarketStore } from '../stores/useMarketStore';
 import type {
   JournalAttributionResponse,
@@ -70,6 +72,7 @@ export function JournalPage() {
   const [replayTf, setReplayTf] = useState<'1m' | '5m' | '15m'>('5m');
   const [showMfeMae, setShowMfeMae] = useState(true);
   const [isStepping, setIsStepping] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   // Filters
   const [searchQ, setSearchQ] = useState('');
@@ -526,9 +529,19 @@ export function JournalPage() {
             Edge &amp; Behavioral Attribution
           </button>
         </div>
-        <span className="mono text-[11px] text-[#848E9C]">
-          {visibleTrades.length} closed trades · Keys: J/K navigate · U unreviewed
-        </span>
+        <div className="flex items-center gap-3">
+          <span className="mono text-[11px] text-[#848E9C]">
+            {visibleTrades.length} closed trades · Keys: J/K navigate · U unreviewed
+          </span>
+          <button
+            type="button"
+            onClick={() => setCopilotOpen(true)}
+            className="flex items-center gap-1.5 rounded border border-[#3B82F6]/40 bg-[#3B82F6]/15 px-2.5 py-1 text-xs font-semibold text-[#3B82F6] hover:bg-[#3B82F6]/25"
+          >
+            <Bot className="h-3.5 w-3.5" />
+            Ask Copilot
+          </button>
+        </div>
       </div>
 
       {/* Mode A: Trade Forensic Review */}
@@ -1173,6 +1186,11 @@ export function JournalPage() {
           )}
         </div>
       )}
+      <CopilotDrawer
+        open={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        segment={marketSegment}
+      />
     </div>
   );
 }

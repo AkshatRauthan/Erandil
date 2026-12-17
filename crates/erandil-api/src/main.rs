@@ -51,6 +51,9 @@ async fn main() -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../../../migrations/0011_timescale_opt_and_durable_state.sql"))
         .execute(&pool)
         .await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0012_ai_coaching_reports.sql"))
+        .execute(&pool)
+        .await?;
     let redis_conn = connect_redis(&config.redis_url).await?;
     info!("connected to native PostgreSQL/TimescaleDB and Redis");
 

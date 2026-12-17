@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Download, RotateCcw, Search, ShieldCheck } from 'lucide-react';
+import { Bot, Download, RotateCcw, Search, ShieldCheck } from 'lucide-react';
+import { CopilotDrawer } from '../components/copilot/CopilotDrawer';
 import { api } from '../api/client';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import type { ClosedTrade } from '../types/api';
@@ -53,6 +54,7 @@ export function PortfolioPage() {
           : 'NIFTY50';
 
   const [range, setRange] = useState<DateRange>('ALL');
+  const [copilotOpen, setCopilotOpen] = useState(false);
   const [summary, setSummary] = useState<QuantSummaryResponse | null>(null);
   const [curve, setCurve] = useState<AdvancedEquityCurveResponse | null>(null);
   const [attribution, setAttribution] = useState<QuantAttributionResponse | null>(null);
@@ -200,6 +202,14 @@ export function PortfolioPage() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCopilotOpen(true)}
+              className="flex items-center gap-1.5 rounded border border-[#3B82F6]/40 bg-[#3B82F6]/15 px-2.5 py-1 text-xs font-semibold text-[#3B82F6] hover:bg-[#3B82F6]/25"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              Ask Copilot
+            </button>
             <button
               type="button"
               onClick={handleExportCsv}
@@ -361,6 +371,11 @@ export function PortfolioPage() {
           </div>
         </div>
       </div>
+      <CopilotDrawer
+        open={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        segment={marketSegment}
+      />
     </div>
   );
 }
