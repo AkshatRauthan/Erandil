@@ -3,8 +3,10 @@ mod daemons;
 mod middleware;
 mod modules;
 mod routes;
+mod services;
 mod state;
 mod ws;
+mod ws_dev;
 
 use config::AppConfig;
 use daemons::{
@@ -37,6 +39,12 @@ async fn main() -> anyhow::Result<()> {
     let metrics_handle = erandil_telemetry::init_telemetry()?;
 
     let pool = connect_postgres(&config.database_url).await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0008_journal_backtest_alerts_challenges.sql"))
+        .execute(&pool)
+        .await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0009_strategy_runner_dev_api_webhooks.sql"))
+        .execute(&pool)
+        .await?;
     let redis_conn = connect_redis(&config.redis_url).await?;
     info!("connected to native PostgreSQL/TimescaleDB and Redis");
 
@@ -109,6 +117,25 @@ async fn main() -> anyhow::Result<()> {
     );
     spawn_lifecycle_daemons(pool.clone(), engine.clone());
 
+    let (webhook_tx, webhook_rx) = tokio::sync::broadcast::channel::<services::webhook_dispatcher::WebhookEvent>(512);
+    let (dev_ws_tx, _) = tokio::sync::broadcast::channel::<services::order_queue::DevStreamEvent>(1024);
+    services::webhook_dispatcher::spawn_webhook_dispatcher(pool.clone(), webhook_rx);
+    let order_queue_tx = services::order_queue::spawn_order_queue_worker(
+        pool.clone(),
+        engine.clone(),
+        replay_engine.clone(),
+        webhook_tx.clone(),
+        dev_ws_tx.clone(),
+    );
+    services::strategy_runner::spawn_strategy_runner(
+        pool.clone(),
+        interner.clone(),
+        tick_tx.subscribe(),
+        order_queue_tx.clone(),
+        webhook_tx.clone(),
+        dev_ws_tx.clone(),
+    );
+
     let state = AppState {
         config: config.clone(),
         metrics_handle: Arc::new(metrics_handle),
@@ -124,7 +151,12 @@ async fn main() -> anyhow::Result<()> {
         pending_brackets,
         feed_cmd_tx,
         yahoo_watched,
+        order_queue_tx,
+        webhook_tx,
+        dev_ws_tx,
     };
+
+    crate::modules::markets_intel::handlers::spawn_markets_cache_warmer(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;
     info!(bind_addr = %config.bind_addr, "erandil-api listening");

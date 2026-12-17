@@ -1,11 +1,15 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
+import { AlertsPage } from './pages/AlertsPage';
 import { AuthPage } from './pages/AuthPage';
+import { BacktestPage } from './pages/BacktestPage';
+import { JournalPage } from './pages/JournalPage';
 import { MarketsPage } from './pages/MarketsPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { PortfolioPage } from './pages/PortfolioPage';
 import { ReplayPage } from './pages/ReplayPage';
+import { ScalperPage } from './pages/ScalperPage';
 import { ScreenerPage } from './pages/ScreenerPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TerminalPage } from './pages/TerminalPage';
@@ -44,8 +48,12 @@ export function App() {
           <Route path="/auth" element={<AuthPage />} />
           <Route element={<AppShell />}>
             <Route path="/" element={<TerminalPage />} />
+            <Route path="/scalper" element={<ScalperPage />} />
             <Route path="/markets" element={<MarketsPage />} />
             <Route path="/replay" element={<ReplayPage />} />
+            <Route path="/backtest" element={<BacktestPage />} />
+            <Route path="/alerts" element={<AlertsPage />} />
+            <Route path="/journal" element={<JournalPage />} />
             <Route path="/portfolio" element={<PortfolioPage />} />
             <Route path="/orders" element={<OrdersPage />} />
             <Route path="/screener" element={<ScreenerPage />} />

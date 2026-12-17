@@ -4,10 +4,29 @@ pub mod positions;
 
 use crate::daemons::lifecycle::admin_run_lifecycle;
 use crate::modules::{
+    alerts::{
+        create_alert, delete_alert, enroll_challenge, get_challenges, list_alert_history,
+        list_alerts, patch_alert, reset_challenge,
+    },
     analytics::{
         get_analytics_equity_curve, get_analytics_exposure, get_analytics_summary,
-        get_analytics_trades,
+        get_analytics_trades, get_crypto_risk, get_equity_curve_advanced, get_fno_stress,
+        get_quant_attribution, get_quant_summary,
     },
+    backtest::{list_strategies, run_backtest_handler, save_strategy},
+    developer::{
+        create_api_key, create_inbound_webhook, create_webhook, delete_webhook, deploy_strategy,
+        get_developer_telemetry, get_order_queue_telemetry, get_system_telemetry,
+        inbound_webhook_trigger, kill_all_strategies, list_api_keys, list_deployment_logs,
+        list_deployments, list_inbound_webhooks, list_webhook_deliveries, list_webhooks,
+        patch_deployment_status, ping_webhook, retry_dlq_order, retry_webhook_delivery,
+        revoke_api_key, rotate_api_key,
+    },
+    journal::{
+        get_journal_attribution, get_trade_replay_context, list_journal_trades,
+        upsert_journal_trade,
+    },
+    markets_intel::handlers::{get_crypto_derivatives, get_equity_overview, get_fno_cockpit},
     orders::{
         cancel_all_orders, cancel_gtt_handler, cancel_order, create_gtt_handler,
         execute_basket_order, get_orders, list_gtt_handler, modify_order, place_order,
@@ -15,6 +34,7 @@ use crate::modules::{
 };
 use crate::state::AppState;
 use crate::ws::ws_stream;
+use crate::ws_dev::ws_dev_stream;
 use axum::{
     Json, Router,
     extract::State,
@@ -84,6 +104,46 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/analytics/equity-curve", get(get_analytics_equity_curve))
         .route("/api/v1/analytics/trades", get(get_analytics_trades))
         .route("/api/v1/analytics/exposure", get(get_analytics_exposure))
+        .route("/api/v1/analytics/quant-summary", get(get_quant_summary))
+        .route("/api/v1/analytics/equity-curve-advanced", get(get_equity_curve_advanced))
+        .route("/api/v1/analytics/attribution", get(get_quant_attribution))
+        .route("/api/v1/analytics/fno-stress", get(get_fno_stress))
+        .route("/api/v1/analytics/crypto-risk", get(get_crypto_risk))
+        .route("/api/v1/markets/fno/atm-pack", get(market::get_fno_atm_pack))
+        .route("/api/v1/markets/equity/overview", get(get_equity_overview))
+        .route("/api/v1/markets/fno/cockpit", get(get_fno_cockpit))
+        .route("/api/v1/markets/crypto/derivatives", get(get_crypto_derivatives))
+        .route("/api/v1/journal/trades", get(list_journal_trades))
+        .route("/api/v1/journal/trades/{trade_id}", patch(upsert_journal_trade))
+        .route("/api/v1/journal/trades/{trade_id}/replay-context", get(get_trade_replay_context))
+        .route("/api/v1/journal/analytics/attribution", get(get_journal_attribution))
+        .route("/api/v1/backtest/run", post(run_backtest_handler))
+        .route("/api/v1/backtest/strategies", get(list_strategies).post(save_strategy))
+        .route("/api/v1/alerts", get(list_alerts).post(create_alert))
+        .route("/api/v1/alerts/history", get(list_alert_history))
+        .route("/api/v1/alerts/{id}", patch(patch_alert).delete(delete_alert))
+        .route("/api/v1/challenges", get(get_challenges))
+        .route("/api/v1/challenges/{code}/enroll", post(enroll_challenge))
+        .route("/api/v1/challenges/{code}/reset", post(reset_challenge))
+        .route("/api/v1/strategies/deployments", get(list_deployments).post(deploy_strategy))
+        .route("/api/v1/strategies/deployments/kill-all", post(kill_all_strategies))
+        .route("/api/v1/strategies/deployments/{id}/status", patch(patch_deployment_status))
+        .route("/api/v1/strategies/deployments/{id}/logs", get(list_deployment_logs))
+        .route("/api/v1/orders/queue/telemetry", get(get_order_queue_telemetry))
+        .route("/api/v1/orders/queue/dlq/{id}/retry", post(retry_dlq_order))
+        .route("/api/v1/system/telemetry", get(get_system_telemetry))
+        .route("/api/v1/developer/keys", get(list_api_keys).post(create_api_key))
+        .route("/api/v1/developer/keys/{id}/rotate", post(rotate_api_key))
+        .route("/api/v1/developer/keys/{id}", delete(revoke_api_key))
+        .route("/api/v1/developer/telemetry", get(get_developer_telemetry))
+        .route("/api/v1/developer/webhooks", get(list_webhooks).post(create_webhook))
+        .route("/api/v1/developer/webhooks/{id}", delete(delete_webhook))
+        .route("/api/v1/developer/webhooks/{id}/ping", post(ping_webhook))
+        .route("/api/v1/developer/webhooks/{id}/deliveries", get(list_webhook_deliveries))
+        .route("/api/v1/developer/webhooks/deliveries/{deliv_id}/retry", post(retry_webhook_delivery))
+        .route("/api/v1/developer/inbound-webhooks", get(list_inbound_webhooks).post(create_inbound_webhook))
+        .route("/api/v1/webhooks/inbound/{token}", post(inbound_webhook_trigger))
+        .route("/ws/v1/stream", get(ws_dev_stream))
         .route("/api/v1/ledger/{account_id}", get(positions::get_ledger))
         .route("/ws/stream", get(ws_stream))
         .layer(CorsLayer::permissive())

@@ -1,4 +1,8 @@
 use crate::config::AppConfig;
+use crate::services::{
+    order_queue::{DevStreamEvent, QueuedOrderCommand},
+    webhook_dispatcher::WebhookEvent,
+};
 use dashmap::DashMap;
 use erandil_domain::{MarketTick, SymbolId, SymbolInterner};
 use erandil_engine::MatchingEngine;
@@ -8,7 +12,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{RwLock, broadcast, mpsc};
 use uuid::Uuid;
 
 pub struct RateBucket {
@@ -34,6 +38,9 @@ pub struct AppState {
     pub pending_brackets: PendingBracketMap,
     pub feed_cmd_tx: broadcast::Sender<DynamicFeedCmd>,
     pub yahoo_watched: Arc<RwLock<Vec<(SymbolId, String)>>>,
+    pub order_queue_tx: mpsc::Sender<QueuedOrderCommand>,
+    pub webhook_tx: broadcast::Sender<WebhookEvent>,
+    pub dev_ws_tx: broadcast::Sender<DevStreamEvent>,
 }
 
 pub fn check_order_rate_limit(map: &DashMap<Uuid, RateBucket>, account_id: Uuid) -> bool {

@@ -3,18 +3,26 @@ import { NavLink, Outlet } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  Bell,
+  BookOpen,
   CandlestickChart,
   Check,
   ChevronDown,
+  FlaskConical,
   History,
+  LayoutGrid,
   ListOrdered,
   LogOut,
   Search,
   Settings,
   X,
 } from 'lucide-react';
+import { api } from '../api/client';
 import { ErandilLogo } from './ErandilLogo';
+import { AlertToastStack } from './AlertToastStack';
+import { SystemTelemetryBar } from './SystemTelemetryBar';
 import { useAuthStore } from '../stores/useAuthStore';
+import { useAlertStore } from '../stores/useAlertStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import { formatMoney, formatPrice } from '../utils/format';
 import {
@@ -23,14 +31,24 @@ import {
 } from '../utils/segment';
 import { GlobalSearchModal } from './GlobalSearchModal';
 
-const NAV_ITEMS = [
-  { to: '/', label: 'Terminal', icon: CandlestickChart },
-  { to: '/markets', label: 'Markets', icon: Activity },
-  { to: '/replay', label: 'Market Replay', icon: History },
-  { to: '/portfolio', label: 'Portfolio & Journal', icon: BarChart3 },
-  { to: '/orders', label: 'Orders & Ledger', icon: ListOrdered },
-  { to: '/screener', label: 'Watchlist & Screener', icon: Search },
-  { to: '/settings', label: 'Settings & Feeds', icon: Settings },
+const NAV_CLUSTERS = [
+  [
+    { to: '/', label: 'Terminal', icon: CandlestickChart },
+    { to: '/scalper', label: 'Scalper Split', icon: LayoutGrid },
+    { to: '/markets', label: 'Markets', icon: Activity },
+    { to: '/replay', label: 'Market Replay', icon: History },
+  ],
+  [
+    { to: '/backtest', label: 'Strategy Backtester', icon: FlaskConical },
+    { to: '/screener', label: 'Watchlist & Screener', icon: Search },
+    { to: '/alerts', label: 'Alerts & Challenges', icon: Bell, badge: true },
+  ],
+  [
+    { to: '/journal', label: 'Trade Journal', icon: BookOpen },
+    { to: '/portfolio', label: 'Portfolio', icon: BarChart3 },
+    { to: '/orders', label: 'Orders & Ledger', icon: ListOrdered },
+    { to: '/settings', label: 'Settings & Feeds', icon: Settings },
+  ],
 ];
 
 export function AppShell() {
@@ -48,6 +66,7 @@ export function AppShell() {
     wsConnected,
   } = useMarketStore();
   const { toasts, dismiss } = useToastStore();
+  const { unreadCount, setAlerts } = useAlertStore();
   const [searchOpen, setSearchOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [segmentMenuOpen, setSegmentMenuOpen] = useState(false);
@@ -82,6 +101,14 @@ export function AppShell() {
   }, []);
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
+
+  useEffect(() => {
+    if (!activeAccount?.id) return;
+    api
+      .listAlerts(activeAccount.id)
+      .then(setAlerts)
+      .catch(() => {});
+  }, [activeAccount?.id, setAlerts]);
 
   const PREFERRED_HEADER_KEYS: Record<MarketSegment, string[]> = {
     EQUITY: ['NSE:NIFTY50', 'NSE:BANKNIFTY', 'BSE:SENSEX', 'NASDAQ:QQQ'],
@@ -298,24 +325,38 @@ export function AppShell() {
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <nav
           aria-label="Primary"
-          className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-[#1E2433] bg-[#12161F] py-2"
+          className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-[#1E2433] bg-[#12161F] py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={to === '/'}
-              title={label}
-              className={({ isActive }) =>
-                `flex h-9 w-9 items-center justify-center rounded transition-colors ${
-                  isActive
-                    ? 'bg-[#3B82F6]/15 text-[#3B82F6] ring-1 ring-[#3B82F6]/40'
-                    : 'text-[#848E9C] hover:bg-[#171C28] hover:text-[#EAECEF]'
-                }`
-              }
+          {NAV_CLUSTERS.map((cluster, ci) => (
+            <div
+              key={ci}
+              className={`flex flex-col items-center gap-1 ${
+                ci > 0 ? 'mt-1 border-t border-[#1E2433] pt-1.5' : ''
+              }`}
             >
-              <Icon className="h-4 w-4" />
-            </NavLink>
+              {cluster.map(({ to, label, icon: Icon, badge }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === '/'}
+                  title={label}
+                  className={({ isActive }) =>
+                    `relative flex h-8 w-8 items-center justify-center rounded transition-colors ${
+                      isActive
+                        ? 'bg-[#3B82F6]/15 text-[#3B82F6] ring-1 ring-[#3B82F6]/40'
+                        : 'text-[#848E9C] hover:bg-[#171C28] hover:text-[#EAECEF]'
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4" />
+                  {badge && unreadCount > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[#F59E0B] px-1 mono text-[9px] font-bold text-[#0B0E14]">
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
 
@@ -323,6 +364,10 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
+
+      <SystemTelemetryBar />
+
+      <AlertToastStack />
 
       {/* Toast Notifications */}
       {toasts.length > 0 && (
