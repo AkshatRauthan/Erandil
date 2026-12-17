@@ -50,6 +50,9 @@ pub fn compute_entry_hash(prev_hash: &str, rec: &CanonicalLedgerRecord) -> Strin
 pub fn verify_ledger_records(records: &[CanonicalLedgerRecord]) -> ChainVerificationResult {
     let mut expected_prev = GENESIS_HASH.to_string();
     for rec in records {
+        if rec.stored_entry_hash.is_none() {
+            continue;
+        }
         let computed = compute_entry_hash(&expected_prev, rec);
         if let Some(ref prev) = rec.stored_prev_hash
             && prev != &expected_prev

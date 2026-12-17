@@ -7,7 +7,7 @@ interface ApiKeyRow {
   name: string;
   key_prefix: string;
   scopes: string[];
-  revoked_at: string | null;
+  status: string;
   created_at: string;
 }
 
@@ -44,15 +44,16 @@ export function ApiKeysPage() {
     e.preventDefault();
     setErr(null);
     try {
-      const res = await devFetch<{ raw_key: string }>('/api/v1/developer/keys', {
+      const res = await devFetch<{ plaintext_secret: string }>('/api/v1/developer/keys', {
         method: 'POST',
         body: JSON.stringify({
           name: name.trim() || 'Quant Bot Key',
+          environment: 'LIVE_PAPER',
           scopes,
           ip_allowlist: ipAllowlist.trim() ? ipAllowlist.split(',').map((s) => s.trim()) : undefined,
         }),
       });
-      setCreatedSecret(res.raw_key);
+      setCreatedSecret(res.plaintext_secret);
       setName('');
       load();
     } catch (e) {
@@ -183,14 +184,14 @@ export function ApiKeysPage() {
                   {(k.scopes ?? []).join(', ')}
                 </td>
                 <td className="px-3 py-2">
-                  {k.revoked_at ? (
-                    <span className="text-[#F23645]">REVOKED</span>
+                  {k.status !== 'ACTIVE' ? (
+                    <span className="text-[#F23645]">{k.status}</span>
                   ) : (
                     <span className="text-[#089981]">ACTIVE</span>
                   )}
                 </td>
                 <td className="px-3 py-2 text-right">
-                  {!k.revoked_at && (
+                  {k.status === 'ACTIVE' && (
                     <button
                       type="button"
                       onClick={() => void handleRevoke(k.id)}
