@@ -7,7 +7,16 @@ import { useAuthStore } from '../stores/useAuthStore';
 type AuthMode = 'login' | 'register' | 'verify-otp';
 
 export function AuthPage() {
-  const { login, register, enterGuestMode, isLoading, error, clearError } = useAuthStore();
+  const {
+    login,
+    register,
+    enterGuestMode,
+    mfaRequired,
+    clearMfa,
+    isLoading,
+    error,
+    clearError,
+  } = useAuthStore();
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -19,6 +28,8 @@ export function AuthPage() {
 
   const switchMode = (next: AuthMode) => {
     clearError();
+    clearMfa();
+    setTotpCode('');
     setLocalErr(null);
     setStatusMsg(null);
     setMode(next);
@@ -30,7 +41,15 @@ export function AuthPage() {
     setStatusMsg(null);
 
     if (mode === 'login') {
-      await login(email, password, totpCode.trim() || undefined);
+      if (mfaRequired) {
+        if (totpCode.trim().length < 6) {
+          setLocalErr('Enter your 6-digit authenticator code.');
+          return;
+        }
+        await login(email, password, totpCode.trim());
+      } else {
+        await login(email, password);
+      }
       return;
     }
 
@@ -125,18 +144,22 @@ export function AuthPage() {
           <div className="mb-6 flex items-center justify-between">
             <div>
               <h2 className="text-xl font-bold">
-                {mode === 'login'
-                  ? 'Sign in to Terminal'
-                  : mode === 'register'
-                    ? 'Create Trading Account'
-                    : 'Verify Email OTP'}
+                {mode === 'login' && mfaRequired
+                  ? 'Two-Factor Verification'
+                  : mode === 'login'
+                    ? 'Sign in to Terminal'
+                    : mode === 'register'
+                      ? 'Create Trading Account'
+                      : 'Verify Email OTP'}
               </h2>
               <p className="mt-1 text-xs text-[#848E9C]">
-                {mode === 'login'
-                  ? 'Access your LIVE_PAPER and REPLAY_SANDBOX accounts'
-                  : mode === 'register'
-                    ? 'Provisions ₹10,00,000 INR & $100,000 USD paper capital'
-                    : 'Enter the 6-digit verification code sent to your email'}
+                {mode === 'login' && mfaRequired
+                  ? `Enter the 6-digit authenticator code for ${email}`
+                  : mode === 'login'
+                    ? 'Access your LIVE_PAPER and REPLAY_SANDBOX accounts'
+                    : mode === 'register'
+                      ? 'Provisions ₹10,00,000 INR & $100,000 USD paper capital'
+                      : 'Enter the 6-digit verification code sent to your email'}
               </p>
             </div>
           </div>
@@ -189,22 +212,24 @@ export function AuthPage() {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-[#848E9C]">Email</label>
-              <div className="relative">
-                <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#848E9C]" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="trader@erandil.io"
-                  className="w-full rounded border border-[#1E2433] bg-[#0B0E14] py-2 pl-9 pr-3 text-sm text-[#EAECEF] outline-none focus:border-[#3B82F6]"
-                />
+            {!(mode === 'login' && mfaRequired) && (
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#848E9C]">Email</label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#848E9C]" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="trader@erandil.io"
+                    className="w-full rounded border border-[#1E2433] bg-[#0B0E14] py-2 pl-9 pr-3 text-sm text-[#EAECEF] outline-none focus:border-[#3B82F6]"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
-            {mode !== 'verify-otp' && (
+            {mode !== 'verify-otp' && !(mode === 'login' && mfaRequired) && (
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[#848E9C]">Password</label>
                 <div className="relative">
@@ -222,20 +247,40 @@ export function AuthPage() {
               </div>
             )}
 
-            {mode === 'login' && (
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#848E9C]">
-                  TOTP 2FA Code <span className="text-[11px] opacity-70">(if enabled)</span>
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
-                  placeholder="6-digit authenticator code"
-                  className="mono w-full rounded border border-[#1E2433] bg-[#0B0E14] px-3 py-2 text-sm text-[#EAECEF] outline-none focus:border-[#3B82F6]"
-                />
+            {mode === 'login' && mfaRequired && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between rounded border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-3 py-2 text-xs text-[#EAECEF]">
+                  <span className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-[#3B82F6]" />
+                    Authenticator App Required
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearMfa();
+                      setTotpCode('');
+                    }}
+                    className="text-[11px] text-[#3B82F6] hover:underline"
+                  >
+                    ← Back
+                  </button>
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-[#848E9C]">
+                    6-Digit TOTP Code
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    placeholder="000000"
+                    className="mono w-full rounded border border-[#1E2433] bg-[#0B0E14] px-3 py-2.5 text-center text-base tracking-[0.35em] text-[#EAECEF] outline-none focus:border-[#3B82F6]"
+                  />
+                </div>
               </div>
             )}
 
@@ -286,11 +331,13 @@ export function AuthPage() {
             >
               {isLoading
                 ? 'Processing...'
-                : mode === 'login'
-                  ? 'Launch Terminal'
-                  : mode === 'register'
-                    ? 'Create Account'
-                    : 'Verify Email'}
+                : mode === 'login' && mfaRequired
+                  ? 'Verify & Launch Terminal'
+                  : mode === 'login'
+                    ? 'Launch Terminal'
+                    : mode === 'register'
+                      ? 'Create Account'
+                      : 'Verify Email'}
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>

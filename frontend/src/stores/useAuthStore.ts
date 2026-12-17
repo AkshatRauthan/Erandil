@@ -8,6 +8,7 @@ interface AuthState {
   user: UserProfile | null;
   isAuthenticated: boolean;
   isGuestMode: boolean;
+  mfaRequired: boolean;
   isLoading: boolean;
   error: string | null;
   bootstrap: () => Promise<void>;
@@ -17,16 +18,19 @@ interface AuthState {
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   clearError: () => void;
+  clearMfa: () => void;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   isAuthenticated: Boolean(getStoredTokens()?.access_token),
   isGuestMode: sessionStorage.getItem(GUEST_KEY) === '1',
+  mfaRequired: false,
   isLoading: false,
   error: null,
 
   clearError: () => set({ error: null }),
+  clearMfa: () => set({ mfaRequired: false, error: null }),
 
   enterGuestMode: () => {
     sessionStorage.setItem(GUEST_KEY, '1');
@@ -61,10 +65,14 @@ export const useAuthStore = create<AuthState>((set) => ({
         access_token: res.access_token,
         refresh_token: res.refresh_token,
       });
-      set({ user: res.user, isAuthenticated: true, isLoading: false, error: null });
+      set({ user: res.user, isAuthenticated: true, mfaRequired: false, isLoading: false, error: null });
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Login failed';
+      if (msg.includes('MFA_REQUIRED')) {
+        set({ isLoading: false, mfaRequired: true, error: null });
+        return false;
+      }
       set({ isLoading: false, error: msg });
       return false;
     }
