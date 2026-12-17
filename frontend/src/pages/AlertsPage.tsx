@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { PropChallengePanel } from '../components/alerts/PropChallengePanel';
 import { useAlertAudio, type AlertTone } from '../hooks/useAlertAudio';
 import { useAlertStore } from '../stores/useAlertStore';
 import { useChartStudyStore } from '../stores/useChartStudyStore';
@@ -372,6 +373,7 @@ export function AlertsPage() {
 
         {/* Right Column: Paper Trading Challenges & Discipline Profile (42%) */}
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto lg:col-span-5">
+          <PropChallengePanel />
           {challenges && (
             <>
               <div className="grid grid-cols-3 gap-2 rounded-md border border-[#1E2433] bg-[#12161F] p-3">

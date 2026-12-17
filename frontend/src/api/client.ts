@@ -765,4 +765,60 @@ export const api = {
         reason: string;
       } | null;
     }>('/api/v1/backtest/portfolio', { method: 'POST', body: JSON.stringify(body) }),
+  getPublicTearsheet: (handle: string, segment: string) =>
+    rawRequest<{
+      handle: string;
+      display_name: string;
+      bio: string;
+      segment: string;
+      chain_head_hash: string;
+      total_entries_verified: number;
+      total_trades: number;
+      win_rate: number;
+      profit_factor: number;
+      sharpe_ratio: number;
+      sortino_ratio: number;
+      max_drawdown_pct: number;
+      net_pnl: string;
+      equity_curve: Array<[string, number]>;
+      prop_badges: string[];
+    }>(`/api/v1/public/tearsheet/${encodeURIComponent(handle)}/${encodeURIComponent(segment)}`),
+  verifyPublicTearsheet: (handle: string, segment: string) =>
+    rawRequest<{
+      is_valid: boolean;
+      total_entries_verified: number;
+      chain_head_hash: string;
+      broken_at_entry_id: number | null;
+      verified_at: string;
+    }>(`/api/v1/public/tearsheet/${encodeURIComponent(handle)}/${encodeURIComponent(segment)}/verify`),
+  listPropChallenges: () =>
+    rawRequest<
+      Array<{
+        challenge_id: string;
+        segment: string;
+        tier_name: string;
+        starting_capital: string;
+        current_equity: string;
+        high_water_mark: string;
+        day_start_equity: string;
+        max_daily_loss_pct: string;
+        max_total_drawdown_pct: string;
+        profit_target_pct: string;
+        min_trading_days: number;
+        trading_days_completed: number;
+        status: 'ACTIVE' | 'PASSED' | 'FAILED';
+        failure_reason: string | null;
+        started_at: string;
+        completed_at: string | null;
+      }>
+    >('/api/v1/prop/challenges'),
+  startPropChallenge: (body: {
+    segment: string;
+    tier_name: string;
+    starting_capital: string;
+  }) =>
+    rawRequest<{ challenge_id: string; status: string }>('/api/v1/prop/challenges/start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };

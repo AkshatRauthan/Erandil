@@ -39,6 +39,10 @@ use crate::modules::{
         execute_basket_order, get_orders, get_rms_status, list_gtt_handler, modify_order,
         place_order, preview_order,
     },
+    prop::{
+        get_prop_challenge, get_public_tearsheet, list_prop_challenges, start_prop_challenge,
+        upsert_public_profile, verify_public_tearsheet,
+    },
 };
 use crate::state::AppState;
 use crate::ws::ws_stream;
@@ -46,7 +50,7 @@ use crate::ws_dev::ws_dev_stream;
 use axum::{
     Json, Router,
     extract::State,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use serde::Serialize;
 use tower_http::cors::CorsLayer;
@@ -107,6 +111,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/coach/reports", get(list_coaching_reports))
         .route("/api/v1/coach/reports/generate", post(generate_coaching_report))
         .route("/api/v1/copilot/chat", post(copilot_chat))
+        .route("/api/v1/public/tearsheet/{handle}/{segment}", get(get_public_tearsheet))
+        .route("/api/v1/public/tearsheet/{handle}/{segment}/verify", get(verify_public_tearsheet))
+        .route("/api/v1/profile/public", put(upsert_public_profile))
+        .route("/api/v1/prop/challenges", get(list_prop_challenges))
+        .route("/api/v1/prop/challenges/start", post(start_prop_challenge))
+        .route("/api/v1/prop/challenges/{id}", get(get_prop_challenge))
         .route("/api/v1/orders/basket", post(execute_basket_order))
         .route("/api/v1/orders/{id}", patch(modify_order).delete(cancel_order))
         .route("/api/v1/gtt", post(create_gtt_handler).get(list_gtt_handler))

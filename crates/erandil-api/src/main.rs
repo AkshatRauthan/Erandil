@@ -58,6 +58,12 @@ async fn main() -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("../../../migrations/0013_dev_api_rbac_hardening.sql"))
         .execute(&pool)
         .await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0014_verified_track_records.sql"))
+        .execute(&pool)
+        .await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0015_prop_challenges.sql"))
+        .execute(&pool)
+        .await?;
     let redis_conn = connect_redis(&config.redis_url).await?;
     info!("connected to native PostgreSQL/TimescaleDB and Redis");
 

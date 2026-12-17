@@ -1,4 +1,5 @@
 pub mod gatekeeper;
+pub mod prop_challenge;
 pub mod sentinel;
 
 use chrono::{DateTime, Utc};

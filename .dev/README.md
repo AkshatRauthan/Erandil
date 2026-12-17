@@ -20,4 +20,5 @@ Planning and architecture specifications for **Erandil**, an All-Rust real-time 
 14. **[13-step2-ai-coach-plan.md](./13-step2-ai-coach-plan.md)** — Step 2 (P1) Plan: AI Behavioral & Quant Trade Coach (`CoachSnapshot`, `TiltSentinel`, Automated Coaching Reports, and Tool-Calling Copilot).
 15. **[14-step3-dev-platform-plan.md](./14-step3-dev-platform-plan.md)** — Step 3 (P1/P2) Plan: API Hardening (Idempotency, Token Bucket, RBAC, OpenAPI 3.1), Standalone Developer Portal, `erandil-py`, and `@erandil/sdk`.
 16. **[15-step4-quant-research-plan.md](./15-step4-quant-research-plan.md)** — Step 4 (P2) Plan: Institutional Quant Research Engine (Walk-Forward Analysis, 2D Parameter Sensitivity Heatmaps, and Multi-Asset Portfolio Basket Backtester).
-17. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.
+17. **[16-step5-verified-prop-plan.md](./16-step5-verified-prop-plan.md)** — Step 5 (P3) Plan: Cryptographically Verifiable Track Records (SHA-256 Hash-Chained Ledger), Public Tearsheets (`/u/:handle/:segment`), and Prop-Firm Evaluation Sandbox.
+18. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.

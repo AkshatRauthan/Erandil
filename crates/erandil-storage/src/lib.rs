@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod candle_builder;
+pub mod ledger_chain;
 pub mod settlement;
 pub mod ledger;
 

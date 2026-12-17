@@ -13,6 +13,7 @@ import { ScalperPage } from './pages/ScalperPage';
 import { ScreenerPage } from './pages/ScreenerPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TerminalPage } from './pages/TerminalPage';
+import { VerifiedTearsheetPage } from './pages/VerifiedTearsheetPage';
 import { useAuthStore } from './stores/useAuthStore';
 import { useMarketStore } from './stores/useMarketStore';
 
@@ -41,11 +42,13 @@ export function App() {
     <BrowserRouter>
       {!canAccessApp ? (
         <Routes>
+          <Route path="/u/:handle/:segment" element={<VerifiedTearsheetPage />} />
           <Route path="*" element={<AuthPage />} />
         </Routes>
       ) : (
         <Routes>
           <Route path="/auth" element={<AuthPage />} />
+          <Route path="/u/:handle/:segment" element={<VerifiedTearsheetPage />} />
           <Route element={<AppShell />}>
             <Route path="/" element={<TerminalPage />} />
             <Route path="/scalper" element={<ScalperPage />} />
