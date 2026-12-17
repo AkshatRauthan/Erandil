@@ -92,7 +92,6 @@ struct JournalMeta {
     setup_tags: Vec<String>,
     emotion_tags: Vec<String>,
     rating: Option<i32>,
-    planned_risk: Option<f64>,
     mae_r: Option<f64>,
     mfe_r: Option<f64>,
 }
@@ -103,9 +102,7 @@ async fn load_journal_map(
 ) -> HashMap<String, JournalMeta> {
     let rows = sqlx::query(
         r#"
-        SELECT trade_id, setup_tags, emotion_tags, execution_rating,
-               planned_sl::float8 AS planned_sl, entry_price::float8 AS entry_price,
-               qty::float8 AS qty, mae_r, mfe_r
+        SELECT trade_id, setup_tags, emotion_tags, execution_rating, mae_r, mfe_r
         FROM trade_journal_entries
         WHERE account_id = $1
         "#,
@@ -121,20 +118,12 @@ async fn load_journal_map(
         let setup_tags: Vec<String> = r.try_get("setup_tags").unwrap_or_default();
         let emotion_tags: Vec<String> = r.try_get("emotion_tags").unwrap_or_default();
         let rating: Option<i32> = r.try_get("execution_rating").ok().flatten();
-        let sl: Option<f64> = r.try_get("planned_sl").ok().flatten();
-        let entry: Option<f64> = r.try_get("entry_price").ok().flatten();
-        let qty: Option<f64> = r.try_get("qty").ok().flatten();
-        let planned_risk = match (sl, entry, qty) {
-            (Some(s), Some(e), Some(q)) if s > 0.0 && e > 0.0 => Some((e - s).abs() * q),
-            _ => None,
-        };
         map.insert(
             tid,
             JournalMeta {
                 setup_tags,
                 emotion_tags,
                 rating,
-                planned_risk,
                 mae_r: r.try_get("mae_r").ok().flatten(),
                 mfe_r: r.try_get("mfe_r").ok().flatten(),
             },

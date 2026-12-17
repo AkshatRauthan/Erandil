@@ -25,12 +25,12 @@ struct WsClientCmd {
 pub async fn ws_dev_stream(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-    Query(_q): Query<DevWsQuery>,
+    Query(q): Query<DevWsQuery>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_dev_socket(socket, state))
+    ws.on_upgrade(move |socket| handle_dev_socket(socket, state, q.api_key))
 }
 
-async fn handle_dev_socket(socket: WebSocket, state: AppState) {
+async fn handle_dev_socket(socket: WebSocket, state: AppState, api_key: Option<String>) {
     let (mut sender, mut receiver) = socket.split();
     let mut tick_rx = state.tick_tx.subscribe();
     let mut dev_rx = state.dev_ws_tx.subscribe();
@@ -41,6 +41,7 @@ async fn handle_dev_socket(socket: WebSocket, state: AppState) {
             serde_json::json!({
                 "type": "welcome",
                 "service": "erandil-dev-ws-v1",
+                "authenticated": api_key.is_some(),
                 "channels_hint": ["ticks.BINANCE:BTCUSDT", "orders.{account_id}", "strategies.{deployment_id}"]
             })
             .to_string()
