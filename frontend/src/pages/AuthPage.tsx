@@ -164,40 +164,31 @@ export function AuthPage() {
             </div>
           </div>
 
-          {/* Mode Tabs */}
-          <div className="mb-6 grid grid-cols-3 rounded border border-[#1E2433] bg-[#0B0E14] p-1 text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => switchMode('login')}
-              className={`rounded py-1.5 transition-colors ${
-                mode === 'login' ? 'bg-[#171C28] text-[#EAECEF]' : 'text-[#848E9C] hover:text-[#EAECEF]'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('register')}
-              className={`rounded py-1.5 transition-colors ${
-                mode === 'register'
-                  ? 'bg-[#171C28] text-[#EAECEF]'
-                  : 'text-[#848E9C] hover:text-[#EAECEF]'
-              }`}
-            >
-              Register
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('verify-otp')}
-              className={`rounded py-1.5 transition-colors ${
-                mode === 'verify-otp'
-                  ? 'bg-[#171C28] text-[#EAECEF]'
-                  : 'text-[#848E9C] hover:text-[#EAECEF]'
-              }`}
-            >
-              Verify OTP
-            </button>
-          </div>
+          {/* Mode Tabs (only Sign In & Register on landing) */}
+          {mode !== 'verify-otp' && !(mode === 'login' && mfaRequired) && (
+            <div className="mb-6 grid grid-cols-2 rounded border border-[#1E2433] bg-[#0B0E14] p-1 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className={`rounded py-1.5 transition-colors ${
+                  mode === 'login' ? 'bg-[#171C28] text-[#EAECEF]' : 'text-[#848E9C] hover:text-[#EAECEF]'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                className={`rounded py-1.5 transition-colors ${
+                  mode === 'register'
+                    ? 'bg-[#171C28] text-[#EAECEF]'
+                    : 'text-[#848E9C] hover:text-[#EAECEF]'
+                }`}
+              >
+                Register
+              </button>
+            </div>
+          )}
 
           {activeError && (
             <div className="mb-4 rounded border border-[#F23645]/40 bg-[#F23645]/10 px-3 py-2 text-xs text-[#F23645]">
@@ -303,13 +294,22 @@ export function AuthPage() {
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="text-xs font-medium text-[#848E9C]">6-Digit Email OTP</label>
-                  <button
-                    type="button"
-                    onClick={() => void handleResendOtp()}
-                    className="text-xs text-[#3B82F6] hover:underline"
-                  >
-                    Resend OTP
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void handleResendOtp()}
+                      className="text-xs text-[#3B82F6] hover:underline"
+                    >
+                      Resend OTP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="text-xs text-[#848E9C] hover:text-[#EAECEF]"
+                    >
+                      ← Back
+                    </button>
+                  </div>
                 </div>
                 <input
                   type="text"
