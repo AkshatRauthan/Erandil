@@ -172,15 +172,15 @@ pub async fn settle_fill(pool: &PgPool, order: &Order, fill: &Fill) -> anyhow::R
     let new_blocked = (blocked - release_margin).max(Decimal::ZERO);
     if release_margin > Decimal::ZERO {
         cash += release_margin;
-        sqlx::query(
-            "INSERT INTO ledger_entries (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, 'MARGIN_RELEASE', $4, $5)",
+        crate::ledger_chain::insert_chained_ledger_entry(
+            &mut tx,
+            order.account_id,
+            Some(order.id),
+            Some(fill.id),
+            "MARGIN_RELEASE",
+            release_margin,
+            cash,
         )
-        .bind(order.account_id)
-        .bind(order.id)
-        .bind(fill.id)
-        .bind(release_margin)
-        .bind(cash)
-        .execute(&mut *tx)
         .await?;
     }
 
@@ -190,30 +190,29 @@ pub async fn settle_fill(pool: &PgPool, order: &Order, fill: &Fill) -> anyhow::R
         Side::Sell => (notional, "FILL_CREDIT"),
     };
     cash += fill_signed;
-    sqlx::query(
-        "INSERT INTO ledger_entries (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, $4, $5, $6)",
+    crate::ledger_chain::insert_chained_ledger_entry(
+        &mut tx,
+        order.account_id,
+        Some(order.id),
+        Some(fill.id),
+        entry_type,
+        fill_signed,
+        cash,
     )
-    .bind(order.account_id)
-    .bind(order.id)
-    .bind(fill.id)
-    .bind(entry_type)
-    .bind(fill_signed)
-    .bind(cash)
-    .execute(&mut *tx)
     .await?;
 
     let total_fee = fill.brokerage + fill.exchange_fee + fill.taxes;
     if total_fee > Decimal::ZERO {
         cash -= total_fee;
-        sqlx::query(
-            "INSERT INTO ledger_entries (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after) VALUES ($1, $2, $3, 'FEE', $4, $5)",
+        crate::ledger_chain::insert_chained_ledger_entry(
+            &mut tx,
+            order.account_id,
+            Some(order.id),
+            Some(fill.id),
+            "FEE",
+            -total_fee,
+            cash,
         )
-        .bind(order.account_id)
-        .bind(order.id)
-        .bind(fill.id)
-        .bind(-total_fee)
-        .bind(cash)
-        .execute(&mut *tx)
         .await?;
     }
 

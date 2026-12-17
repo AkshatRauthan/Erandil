@@ -132,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
         replay_tick_tx.clone(),
         pending_brackets.clone(),
         candle_agg,
-        redis_conn,
+        redis_conn.clone(),
     );
     spawn_lifecycle_daemons(pool.clone(), engine.clone());
 
@@ -159,6 +159,7 @@ async fn main() -> anyhow::Result<()> {
         config: config.clone(),
         metrics_handle: Arc::new(metrics_handle),
         pool,
+        redis: redis_conn,
         interner,
         engine,
         replay_engine,

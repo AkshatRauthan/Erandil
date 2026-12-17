@@ -27,6 +27,7 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub metrics_handle: Arc<PrometheusHandle>,
     pub pool: PgPool,
+    pub redis: redis::aio::ConnectionManager,
     pub interner: Arc<SymbolInterner>,
     pub engine: Arc<MatchingEngine>,
     pub replay_engine: Arc<MatchingEngine>,

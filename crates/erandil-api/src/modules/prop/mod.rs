@@ -495,3 +495,100 @@ pub async fn get_prop_challenge(
         completed_at: r.15,
     }))
 }
+
+/// Evaluates any ACTIVE prop challenge for `(user_id, segment)` after a fill/settlement.
+/// Automatically transitions `ACTIVE -> PASSED | FAILED` and locks `rms_kill_switch_state` on failure.
+pub async fn sync_prop_challenge_on_fill(
+    pool: &sqlx::PgPool,
+    user_id: Uuid,
+    segment: &str,
+    current_equity: Decimal,
+) {
+    use erandil_rms::prop_challenge::{PropChallengeState, PropStatus, evaluate_prop_challenge};
+
+    let row = sqlx::query_as::<_, (Uuid, Decimal, Decimal, Decimal, Decimal, Decimal, i32, i32, Option<chrono::NaiveDate>)>(
+        r#"
+        SELECT challenge_id, starting_capital, day_start_equity, max_daily_loss_pct,
+               max_total_drawdown_pct, profit_target_pct, min_trading_days,
+               trading_days_completed, last_trade_date
+        FROM prop_challenges
+        WHERE user_id = $1 AND segment = $2 AND status = 'ACTIVE'
+        "#,
+    )
+    .bind(user_id)
+    .bind(segment)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some((cid, start_cap, day_start, max_dl, max_dd, target, min_days, days_done, last_date)) = row else {
+        return;
+    };
+
+    let today = Utc::now().date_naive();
+    let out = evaluate_prop_challenge(
+        &PropChallengeState {
+            starting_capital: start_cap,
+            day_start_equity: day_start,
+            max_daily_loss_pct: max_dl,
+            max_total_drawdown_pct: max_dd,
+            profit_target_pct: target,
+            min_trading_days: min_days,
+            trading_days_completed: days_done,
+            last_trade_date: last_date,
+            status: PropStatus::Active,
+        },
+        current_equity,
+        today,
+        true,
+    );
+
+    let new_status_str = match out.new_status {
+        PropStatus::Active => "ACTIVE",
+        PropStatus::Passed => "PASSED",
+        PropStatus::Failed => "FAILED",
+    };
+
+    let _ = sqlx::query(
+        r#"
+        UPDATE prop_challenges
+        SET current_equity = $2,
+            high_water_mark = GREATEST(high_water_mark, $2),
+            trading_days_completed = $3,
+            last_trade_date = $4,
+            status = $5,
+            failure_reason = $6,
+            completed_at = CASE WHEN $5 IN ('PASSED', 'FAILED') THEN NOW() ELSE NULL END
+        WHERE challenge_id = $1
+        "#,
+    )
+    .bind(cid)
+    .bind(current_equity)
+    .bind(out.trading_days_completed)
+    .bind(today)
+    .bind(new_status_str)
+    .bind(&out.failure_reason)
+    .execute(pool)
+    .await;
+
+    if out.new_status == PropStatus::Failed {
+        let _ = sqlx::query(
+            r#"
+            INSERT INTO rms_kill_switch_state
+                (user_id, segment, is_locked, reason, triggered_at, unlocks_at, consecutive_losses, updated_at)
+            VALUES ($1, $2, TRUE, 'PROP_CHALLENGE_FAILED', NOW(), NULL, 0, NOW())
+            ON CONFLICT (user_id, segment) DO UPDATE SET
+                is_locked = TRUE,
+                reason = 'PROP_CHALLENGE_FAILED',
+                triggered_at = NOW(),
+                unlocks_at = NULL,
+                updated_at = NOW()
+            "#,
+        )
+        .bind(user_id)
+        .bind(segment)
+        .execute(pool)
+        .await;
+    }
+}

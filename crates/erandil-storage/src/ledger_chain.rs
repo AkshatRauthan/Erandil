@@ -85,6 +85,70 @@ pub fn verify_ledger_records(records: &[CanonicalLedgerRecord]) -> ChainVerifica
     }
 }
 
+/// Inserts a hash-chained row into `ledger_entries` inside an active PostgreSQL transaction,
+/// acquiring a per-account advisory lock to guarantee sequential chain ordering.
+pub async fn insert_chained_ledger_entry(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: uuid::Uuid,
+    ref_order_id: Option<uuid::Uuid>,
+    ref_fill_id: Option<uuid::Uuid>,
+    entry_type: &str,
+    amount: Decimal,
+    balance_after: Decimal,
+) -> anyhow::Result<i64> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(account_id.to_string())
+        .execute(&mut **tx)
+        .await?;
+
+    let prev_hash = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT entry_hash FROM ledger_entries WHERE account_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(account_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten()
+    .unwrap_or_else(|| GENESIS_HASH.to_string());
+
+    let (id, created_at) = sqlx::query_as::<_, (i64, DateTime<Utc>)>(
+        r#"
+        INSERT INTO ledger_entries
+            (account_id, ref_order_id, ref_fill_id, entry_type, amount, balance_after, prev_hash)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id, created_at
+        "#,
+    )
+    .bind(account_id)
+    .bind(ref_order_id)
+    .bind(ref_fill_id)
+    .bind(entry_type)
+    .bind(amount)
+    .bind(balance_after)
+    .bind(&prev_hash)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let rec = CanonicalLedgerRecord {
+        id,
+        account_id,
+        entry_type: entry_type.to_string(),
+        amount,
+        balance_after,
+        created_at,
+        stored_prev_hash: Some(prev_hash.clone()),
+        stored_entry_hash: None,
+    };
+    let entry_hash = compute_entry_hash(&prev_hash, &rec);
+
+    sqlx::query("UPDATE ledger_entries SET entry_hash = $1 WHERE id = $2")
+        .bind(&entry_hash)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

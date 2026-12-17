@@ -1,5 +1,7 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +69,48 @@ impl AuthenticatedApiKey {
         };
         self.require_scope(required)
     }
+}
+
+/// Authenticates an `X-Api-Key` header against `api_keys` (if present).
+pub async fn authenticate_api_key(
+    pool: &PgPool,
+    headers: &HeaderMap,
+) -> Result<Option<AuthenticatedApiKey>, (StatusCode, String)> {
+    let Some(raw_key) = headers.get("X-Api-Key").and_then(|v| v.to_str().ok()) else {
+        return Ok(None);
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(raw_key.trim().as_bytes());
+    let key_hash = hex::encode(hasher.finalize());
+
+    let row = sqlx::query_as::<_, (Uuid, Uuid, Vec<String>, i32, i32)>(
+        r#"
+        SELECT id, user_id, scopes, rate_limit_rps, order_limit_rps
+        FROM api_keys
+        WHERE key_hash = $1
+          AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > NOW())
+        "#,
+    )
+    .bind(&key_hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .ok_or((StatusCode::UNAUTHORIZED, "invalid or expired X-Api-Key".to_string()))?;
+
+    let scopes = row.2.iter().filter_map(|s| ApiScope::parse(s)).collect();
+    let _ = sqlx::query("UPDATE api_keys SET last_used_at = NOW() WHERE id = $1")
+        .bind(row.0)
+        .execute(pool)
+        .await;
+
+    Ok(Some(AuthenticatedApiKey {
+        key_id: row.0,
+        user_id: row.1,
+        scopes,
+        rate_limit_rps: row.3.max(1) as u32,
+        order_limit_rps: row.4.max(1) as u32,
+    }))
 }
 
 #[cfg(test)]
