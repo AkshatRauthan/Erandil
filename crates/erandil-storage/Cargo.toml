@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 erandil-domain = { path = "../erandil-domain" }
+erandil-rms = { path = "../erandil-rms" }
 sqlx.workspace = true
 redis.workspace = true
 chrono.workspace = true

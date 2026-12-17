@@ -507,3 +507,137 @@ pub async fn get_orders(
         .map(Json)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
+
+#[derive(serde::Deserialize)]
+pub struct OrderPreviewRequest {
+    pub symbol_id: SymbolId,
+    pub side: erandil_domain::Side,
+    pub qty: Decimal,
+    pub product_type: erandil_domain::ProductType,
+    pub limit_price: Option<Decimal>,
+}
+
+#[derive(serde::Serialize)]
+pub struct OrderPreviewResponse {
+    pub vwap_fill_price: Decimal,
+    pub total_slippage_bps: f64,
+    pub spread_cost_bps: f64,
+    pub market_impact_bps: f64,
+    pub brokerage: Decimal,
+    pub exchange_fee: Decimal,
+    pub taxes: Decimal,
+    pub total_fees: Decimal,
+}
+
+pub async fn preview_order(
+    State(state): State<AppState>,
+    Json(body): Json<OrderPreviewRequest>,
+) -> Result<Json<OrderPreviewResponse>, (StatusCode, String)> {
+    let inst = get_instrument(&state.pool, body.symbol_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "instrument not found".to_string()))?;
+
+    let tick = state
+        .engine
+        .latest_quote(body.symbol_id)
+        .ok_or((StatusCode::BAD_REQUEST, "no live quote available".to_string()))?;
+
+    let (vwap_fill_price, total_slippage_bps, spread_cost_bps, market_impact_bps) =
+        if let Some(lp) = body.limit_price {
+            (lp, 0.0, 0.0, 0.0)
+        } else {
+            use erandil_engine::execution::{ExecutionConfig, ExecutionModel, RealisticExecutionModel};
+            let cfg = ExecutionConfig::for_segment(inst.exchange, inst.asset_class);
+            let sim = RealisticExecutionModel.simulate_market_fill(
+                body.side,
+                body.qty,
+                &tick,
+                None,
+                10.0,
+                1000.0,
+                &cfg,
+            );
+            (
+                sim.vwap_fill_price,
+                sim.total_slippage_bps,
+                sim.spread_cost_bps,
+                sim.market_impact_bps,
+            )
+        };
+
+    let notional = (vwap_fill_price * body.qty).abs();
+    let fees = erandil_rms::compute_segment_fees(
+        inst.exchange,
+        inst.asset_class,
+        body.product_type,
+        body.side,
+        notional,
+    );
+
+    Ok(Json(OrderPreviewResponse {
+        vwap_fill_price,
+        total_slippage_bps,
+        spread_cost_bps,
+        market_impact_bps,
+        brokerage: fees.brokerage,
+        exchange_fee: fees.exchange_fee,
+        taxes: fees.taxes,
+        total_fees: fees.total(),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+pub struct RmsStatusQuery {
+    pub segment: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct RmsStatusResponse {
+    pub segment: String,
+    pub is_locked: bool,
+    pub reason: Option<String>,
+    pub unlocks_at: Option<String>,
+    pub consecutive_losses: i32,
+}
+
+pub async fn get_rms_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RmsStatusQuery>,
+) -> Result<Json<RmsStatusResponse>, (StatusCode, String)> {
+    let segment = q.segment.unwrap_or_else(|| "EQUITY_IN".to_string());
+    let Some(user_id) = optional_bearer_user_id(&headers, &state)? else {
+        return Ok(Json(RmsStatusResponse {
+            segment,
+            is_locked: false,
+            reason: None,
+            unlocks_at: None,
+            consecutive_losses: 0,
+        }));
+    };
+
+    let row = sqlx::query_as::<_, (bool, Option<String>, Option<chrono::DateTime<Utc>>, i32)>(
+        r#"
+        SELECT is_locked, reason, unlocks_at, consecutive_losses
+        FROM rms_kill_switch_state
+        WHERE user_id = $1 AND segment = $2
+        "#,
+    )
+    .bind(user_id)
+    .bind(&segment)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let (is_locked, reason, unlocks_at, consecutive_losses) = row.unwrap_or((false, None, None, 0));
+    let active_lock = is_locked && unlocks_at.map(|u| Utc::now() < u).unwrap_or(true);
+
+    Ok(Json(RmsStatusResponse {
+        segment,
+        is_locked: active_lock,
+        reason,
+        unlocks_at: unlocks_at.map(|t| t.to_rfc3339()),
+        consecutive_losses,
+    }))
+}

@@ -610,4 +610,29 @@ export const api = {
       '/api/v1/developer/inbound-webhooks',
       { method: 'POST', body: JSON.stringify(body) }
     ),
+  previewOrder: (body: {
+    symbol_id: number;
+    side: 'BUY' | 'SELL';
+    qty: string;
+    product_type: string;
+    limit_price?: string;
+  }) =>
+    rawRequest<{
+      vwap_fill_price: string;
+      total_slippage_bps: number;
+      spread_cost_bps: number;
+      market_impact_bps: number;
+      brokerage: string;
+      exchange_fee: string;
+      taxes: string;
+      total_fees: string;
+    }>('/api/v1/orders/preview', { method: 'POST', body: JSON.stringify(body) }),
+  fetchRmsStatus: (segment: string) =>
+    rawRequest<{
+      segment: string;
+      is_locked: boolean;
+      reason: string | null;
+      unlocks_at: string | null;
+      consecutive_losses: number;
+    }>(`/api/v1/rms/status?segment=${encodeURIComponent(segment)}`),
 };

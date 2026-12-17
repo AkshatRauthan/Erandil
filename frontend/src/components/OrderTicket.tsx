@@ -66,6 +66,10 @@ export function OrderTicket({
   const [bracketTarget, setBracketTarget] = useState('');
   const [bracketSl, setBracketSl] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [preview, setPreview] = useState<{
+    total_slippage_bps: number;
+    total_fees: string;
+  } | null>(null);
 
   useEffect(() => {
     setProductType((prev) =>
@@ -93,7 +97,27 @@ export function OrderTicket({
 
   const levNum = productType === 'PERP' ? Math.max(1, Number(leverage) || 1) : productType === 'MIS' ? 5 : 1;
   const estMargin = estNotional / levNum;
-  const estFee = segment === 'CRYPTO' ? estNotional * 0.001 : Math.min(20, estNotional * 0.0003);
+  const estFee = preview ? Number(preview.total_fees) : segment === 'CRYPTO' ? estNotional * 0.001 : Math.min(20, estNotional * 0.0003);
+
+  useEffect(() => {
+    if (!symbolId || parsedQty <= 0) {
+      setPreview(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      api
+        .previewOrder({
+          symbol_id: symbolId,
+          side,
+          qty: String(parsedQty),
+          product_type: productType,
+          limit_price: needsLimit && limitPrice ? limitPrice : undefined,
+        })
+        .then((res) => setPreview(res))
+        .catch(() => {});
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [symbolId, side, parsedQty, productType, needsLimit, limitPrice]);
 
   const applyPctSizing = (pct: number) => {
     if (estPrice <= 0 || availableCash <= 0) return;
@@ -535,9 +559,15 @@ export function OrderTicket({
           <span className="mono text-[#EAECEF]">{formatMoney(estMargin, quoteCurrency)}</span>
         </div>
         <div className="flex items-center justify-between text-[#848E9C]">
-          <span>Est. Fee</span>
-          <span className="mono text-[#848E9C]">{formatMoney(estFee, quoteCurrency)}</span>
+          <span>Est. Fees/STT</span>
+          <span className="mono text-[#EAECEF]">{formatMoney(estFee, quoteCurrency)}</span>
         </div>
+        {preview && !needsLimit && (
+          <div className="flex items-center justify-between text-[#848E9C]">
+            <span>Est. Slippage (L2)</span>
+            <span className="mono text-[#F59E0B]">~{preview.total_slippage_bps.toFixed(2)} bps</span>
+          </div>
+        )}
         {activeAccount && activeAccount.currency !== quoteCurrency && (
           <div className="pt-1 text-[10px] text-[#F59E0B]">
             Tip: Switch account to {quoteCurrency} in top bar for native settlement.

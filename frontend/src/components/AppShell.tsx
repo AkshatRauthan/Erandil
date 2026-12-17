@@ -70,8 +70,37 @@ export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [segmentMenuOpen, setSegmentMenuOpen] = useState(false);
+  const [rmsLock, setRmsLock] = useState<{
+    is_locked: boolean;
+    reason: string | null;
+    unlocks_at: string | null;
+  } | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const segmentMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const segKey =
+      marketSegment === 'FNO'
+        ? 'FNO_IN'
+        : marketSegment === 'CRYPTO'
+          ? 'CRYPTO'
+          : 'EQUITY_IN';
+    let cancelled = false;
+    const poll = () => {
+      api
+        .fetchRmsStatus(segKey)
+        .then((res) => {
+          if (!cancelled) setRmsLock(res);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = window.setInterval(poll, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [marketSegment]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -322,6 +351,17 @@ export function AppShell() {
       </header>
 
       {/* Main Body: 48px Left Rail + Route Content */}
+      {rmsLock?.is_locked && (
+        <div className="flex h-7 shrink-0 items-center justify-center gap-2 border-b border-[#F23645]/40 bg-[#F23645]/15 px-3 text-[11px] font-semibold text-[#F23645]">
+          <span className="h-2 w-2 rounded-full bg-[#F23645]" />
+          <span>
+            LOCKED ({rmsLock.reason ?? 'RISK_LIMIT'})
+            {rmsLock.unlocks_at ? ` — Unlocks ${new Date(rmsLock.unlocks_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+            {' • '}REDUCE-ONLY MODE ACTIVE
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-1 min-h-0 overflow-hidden">
         <nav
           aria-label="Primary"

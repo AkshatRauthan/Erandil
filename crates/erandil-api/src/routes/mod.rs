@@ -29,7 +29,8 @@ use crate::modules::{
     markets_intel::handlers::{get_crypto_derivatives, get_equity_overview, get_fno_cockpit},
     orders::{
         cancel_all_orders, cancel_gtt_handler, cancel_order, create_gtt_handler,
-        execute_basket_order, get_orders, list_gtt_handler, modify_order, place_order,
+        execute_basket_order, get_orders, get_rms_status, list_gtt_handler, modify_order,
+        place_order, preview_order,
     },
 };
 use crate::state::AppState;
@@ -91,6 +92,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/replay/sessions", post(market::start_replay).get(market::list_replays))
         .route("/api/v1/replay/sessions/{id}", patch(market::control_replay))
         .route("/api/v1/orders", post(place_order).get(get_orders).delete(cancel_all_orders))
+        .route("/api/v1/orders/preview", post(preview_order))
+        .route("/api/v1/rms/status", get(get_rms_status))
         .route("/api/v1/orders/basket", post(execute_basket_order))
         .route("/api/v1/orders/{id}", patch(modify_order).delete(cancel_order))
         .route("/api/v1/gtt", post(create_gtt_handler).get(list_gtt_handler))

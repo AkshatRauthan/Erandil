@@ -1,3 +1,8 @@
+pub mod execution;
+pub mod latency;
+
+use crate::execution::{ExecutionConfig, ExecutionModel, RealisticExecutionModel, RollingVolTracker};
+use crate::latency::{compute_deterministic_delay_ms, LatencyQueue};
 use chrono::Utc;
 use dashmap::DashMap;
 use erandil_domain::{
@@ -64,6 +69,7 @@ struct SymbolBook {
     meta: Option<(Exchange, AssetClass)>,
     latest_tick: Option<MarketTick>,
     latest_depth: Option<OrderBookSnapshot>,
+    vol_tracker: RollingVolTracker,
     resting_buys: BTreeMap<Decimal, VecDeque<Order>>,
     resting_sells: BTreeMap<Decimal, VecDeque<Order>>,
     sl_buys: BTreeMap<Decimal, VecDeque<Order>>,
@@ -86,6 +92,10 @@ impl Default for MatchingEngine {
 
 impl MatchingEngine {
     pub fn new() -> Self {
+        Self::with_latency(false)
+    }
+
+    pub fn with_latency(enable_latency: bool) -> Self {
         let quotes = Arc::new(DashMap::new());
         let (events_tx, _) = broadcast::channel(4096);
         let mut shards = Vec::with_capacity(DEFAULT_SHARDS);
@@ -94,7 +104,7 @@ impl MatchingEngine {
             let (tx, rx) = mpsc::channel(8192);
             shards.push(tx);
             let ev_tx = events_tx.clone();
-            tokio::spawn(run_shard(shard_id, rx, ev_tx));
+            tokio::spawn(run_shard(shard_id, rx, ev_tx, enable_latency));
         }
 
         Self {
@@ -204,10 +214,42 @@ async fn run_shard(
     shard_id: usize,
     mut rx: mpsc::Receiver<ShardCmd>,
     events_tx: broadcast::Sender<EngineEvent>,
+    enable_latency: bool,
 ) {
     let mut books: HashMap<SymbolId, SymbolBook> = HashMap::new();
+    let mut latency_queue = LatencyQueue::default();
+    let mut latency_tick = tokio::time::interval(std::time::Duration::from_millis(1));
+    latency_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    while let Some(cmd) = rx.recv().await {
+    loop {
+        let cmd = if latency_queue.is_empty() {
+            match rx.recv().await {
+                Some(c) => c,
+                None => break,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                _ = latency_tick.tick() => {
+                    let now_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+                    for (order, reply) in latency_queue.pop_ready(now_ns) {
+                        let start = Instant::now();
+                        let book = books.entry(order.symbol_id).or_default();
+                        let outcome = evaluate_new_order(book, order);
+                        emit_outcome_event(&events_tx, &outcome);
+                        metrics::histogram!("erandil_engine_match_duration_us")
+                            .record(start.elapsed().as_micros() as f64);
+                        let _ = reply.send(outcome);
+                    }
+                    continue;
+                }
+                maybe_cmd = rx.recv() => match maybe_cmd {
+                    Some(c) => c,
+                    None => break,
+                }
+            }
+        };
+
         metrics::gauge!("erandil_shard_queue_depth", "shard_id" => shard_id.to_string())
             .set(rx.len() as f64);
 
@@ -223,6 +265,11 @@ async fn run_shard(
             ShardCmd::Tick(tick) => {
                 let start = Instant::now();
                 let book = books.entry(tick.symbol_id).or_default();
+                book.vol_tracker.record_tick(
+                    tick.timestamp.timestamp_millis(),
+                    tick.ltp,
+                    tick.last_qty,
+                );
                 book.latest_tick = Some(tick.clone());
                 process_triggers_and_resting(book, &tick, &events_tx);
                 metrics::histogram!("erandil_engine_tick_us")
@@ -237,13 +284,28 @@ async fn run_shard(
                 insert_resting_order(book, order);
             }
             ShardCmd::SubmitOrder { order, reply } => {
-                let start = Instant::now();
                 let book = books.entry(order.symbol_id).or_default();
-                let outcome = evaluate_new_order(book, order);
-                emit_outcome_event(&events_tx, &outcome);
-                metrics::histogram!("erandil_engine_match_duration_us")
-                    .record(start.elapsed().as_micros() as f64);
-                let _ = reply.send(outcome);
+                let delay_ms = if enable_latency {
+                    let cfg = book
+                        .meta
+                        .map(|(ex, ac)| ExecutionConfig::for_segment(ex, ac))
+                        .unwrap_or_default();
+                    compute_deterministic_delay_ms(order.id, cfg.min_latency_ms, cfg.max_latency_ms)
+                } else {
+                    0
+                };
+
+                if delay_ms > 0 {
+                    let now_ns = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+                    latency_queue.push(now_ns + (delay_ms as i64) * 1_000_000, order, reply);
+                } else {
+                    let start = Instant::now();
+                    let outcome = evaluate_new_order(book, order);
+                    emit_outcome_event(&events_tx, &outcome);
+                    metrics::histogram!("erandil_engine_match_duration_us")
+                        .record(start.elapsed().as_micros() as f64);
+                    let _ = reply.send(outcome);
+                }
             }
             ShardCmd::ModifyOrder {
                 order_id,
@@ -373,7 +435,7 @@ fn build_fill(
     build_partial_fill(order, remaining, exec_price, OrderStatus::Filled, meta)
 }
 
-/// Walk L2 depth (if present) or fall back to L1 tick to compute `(fillable_qty, vwap_price)`.
+/// Walk L2 depth (if present) or fall back to L1 tick via `RealisticExecutionModel`.
 fn compute_book_match(
     book: &SymbolBook,
     side: Side,
@@ -381,6 +443,24 @@ fn compute_book_match(
     limit_price: Option<Decimal>,
     tick: &MarketTick,
 ) -> (Decimal, Decimal) {
+    if limit_price.is_none() {
+        let cfg = book
+            .meta
+            .map(|(ex, ac)| ExecutionConfig::for_segment(ex, ac))
+            .unwrap_or_default();
+        let (vol_bps, vol_1m) = book.vol_tracker.stats();
+        let sim = RealisticExecutionModel.simulate_market_fill(
+            side,
+            remaining_qty,
+            tick,
+            book.latest_depth.as_ref(),
+            vol_bps,
+            vol_1m,
+            &cfg,
+        );
+        return (sim.filled_qty, sim.vwap_fill_price);
+    }
+
     if let Some(ref depth) = book.latest_depth {
         let levels = match side {
             Side::Buy => &depth.asks,
@@ -988,5 +1068,133 @@ mod tests {
                 }
         }
         assert!(filled, "trailing SL should ratchet to 110 and trigger");
+    }
+
+    #[test]
+    fn test_l2_walk_exact_vwap() {
+        use erandil_domain::{BookLevel, OrderBookSnapshot};
+
+        let tick = mk_tick(dec!(100.0));
+        let depth = OrderBookSnapshot {
+            symbol_id: SymbolId(1),
+            bids: vec![BookLevel { price: dec!(99.5), qty: dec!(20) }],
+            asks: vec![
+                BookLevel { price: dec!(100.0), qty: dec!(10) },
+                BookLevel { price: dec!(100.5), qty: dec!(20) },
+                BookLevel { price: dec!(101.0), qty: dec!(50) },
+            ],
+            timestamp: Utc::now(),
+        };
+        let cfg = ExecutionConfig::default();
+        let sim = RealisticExecutionModel.simulate_market_fill(
+            Side::Buy,
+            dec!(40),
+            &tick,
+            Some(&depth),
+            10.0,
+            1000.0,
+            &cfg,
+        );
+        // (10 * 100.0 + 20 * 100.5 + 10 * 101.0) / 40 = 4020 / 40 = 100.50
+        assert_eq!(sim.filled_qty, dec!(40));
+        assert_eq!(sim.vwap_fill_price, dec!(100.50));
+        assert_eq!(sim.levels_consumed, 3);
+    }
+
+    #[test]
+    fn test_illiquid_overflow_impact() {
+        use erandil_domain::{BookLevel, OrderBookSnapshot};
+
+        let tick = mk_tick(dec!(100.0));
+        let depth = OrderBookSnapshot {
+            symbol_id: SymbolId(1),
+            bids: vec![],
+            asks: vec![
+                BookLevel { price: dec!(100.0), qty: dec!(10) },
+                BookLevel { price: dec!(101.0), qty: dec!(20) },
+            ],
+            timestamp: Utc::now(),
+        };
+        let cfg = ExecutionConfig {
+            impact_coeff_k: 0.5,
+            fallback_spread_bps: 10.0,
+            max_slippage_bps: 500.0,
+            ..Default::default()
+        };
+        let sim = RealisticExecutionModel.simulate_market_fill(
+            Side::Buy,
+            dec!(100),
+            &tick,
+            Some(&depth),
+            500.0,
+            5.0,
+            &cfg,
+        );
+        assert_eq!(sim.filled_qty, dec!(100));
+        assert!(sim.vwap_fill_price > dec!(101.0));
+        assert!(sim.total_slippage_bps <= 500.0);
+    }
+
+    #[tokio::test]
+    async fn test_latency_queue_ordering() {
+        let mut q = LatencyQueue::default();
+        let (tx1, mut rx1) = tokio::sync::oneshot::channel();
+        let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+        let o1 = mk_order(Side::Buy, OrderType::Market, None);
+        let o2 = mk_order(Side::Buy, OrderType::Market, None);
+        let id1 = o1.id;
+        let id2 = o2.id;
+
+        q.push(50_000_000, o1, tx1);
+        q.push(10_000_000, o2, tx2);
+
+        let ready_at_20ms = q.pop_ready(20_000_000);
+        assert_eq!(ready_at_20ms.len(), 1);
+        assert_eq!(ready_at_20ms[0].0.id, id2);
+        drop(ready_at_20ms);
+        assert!(rx2.try_recv().is_err()); // sender dropped without send, confirms id2 popped first
+
+        let ready_at_60ms = q.pop_ready(60_000_000);
+        assert_eq!(ready_at_60ms.len(), 1);
+        assert_eq!(ready_at_60ms[0].0.id, id1);
+        drop(ready_at_60ms);
+        assert!(rx1.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn test_engine_restart_preserves_oco_legs() {
+        let engine_restarted = MatchingEngine::new();
+        let mut sl_leg = mk_order(Side::Sell, OrderType::SlM, None);
+        sl_leg.trigger_price = Some(dec!(95));
+        let sl_id = sl_leg.id;
+
+        let mut tp_leg = mk_order(Side::Sell, OrderType::Limit, Some(dec!(115)));
+        let tp_id = tp_leg.id;
+
+        let oco_group = Uuid::new_v4();
+        sl_leg.oco_group_id = Some(oco_group);
+        tp_leg.oco_group_id = Some(oco_group);
+
+        engine_restarted.rehydrate_resting_order(sl_leg).await.unwrap();
+        engine_restarted.rehydrate_resting_order(tp_leg).await.unwrap();
+
+        let mut events = engine_restarted.subscribe_events();
+        engine_restarted.on_tick(mk_tick(dec!(94)));
+
+        let mut sl_filled = false;
+        for _ in 0..8 {
+            if let Ok(Ok(EngineEvent::OrderFilled { order, .. })) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await
+                && order.id == sl_id
+            {
+                sl_filled = true;
+                break;
+            }
+        }
+        assert!(sl_filled, "rehydrated SL leg should trigger after restart");
+
+        // TP leg remains cancelable via engine
+        let cancelled_tp = engine_restarted.cancel_order(SymbolId(1), tp_id).await;
+        assert!(cancelled_tp.is_some());
     }
 }

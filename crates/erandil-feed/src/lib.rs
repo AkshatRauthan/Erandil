@@ -1,6 +1,7 @@
 pub mod angelone;
 pub mod binance;
 pub mod catalog;
+pub mod health;
 pub mod india;
 pub mod replay;
 pub mod subscription;

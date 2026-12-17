@@ -1,3 +1,5 @@
+pub mod gatekeeper;
+
 use chrono::{DateTime, Utc};
 use erandil_domain::{
     AssetClass, Exchange, Instrument, MarketTick, OrderType, PlaceOrderRequest, Position,
@@ -41,6 +43,31 @@ pub enum RmsError {
         price: Decimal,
         lower: Decimal,
         upper: Decimal,
+    },
+    #[error("Kill-switch active for {segment} ({reason}) until {unlocks_at}. Only reduce_only orders permitted.")]
+    KillSwitchLocked {
+        segment: String,
+        reason: String,
+        unlocks_at: String,
+    },
+    #[error("Fat-finger notional breach: order notional {notional} exceeds {max_pct}% of equity ({limit})")]
+    FatFingerNotional {
+        notional: Decimal,
+        max_pct: Decimal,
+        limit: Decimal,
+    },
+    #[error("Price band breach: limit price {limit_price} deviates {dev_pct}% from mark {mark_price} (max {band_pct}%)")]
+    PriceBandBreach {
+        limit_price: Decimal,
+        mark_price: Decimal,
+        dev_pct: Decimal,
+        band_pct: Decimal,
+    },
+    #[error("Portfolio Greek/Margin limit breached: {metric} projected {projected} > cap {cap}")]
+    GreekOrMarginBreach {
+        metric: String,
+        projected: Decimal,
+        cap: Decimal,
     },
 }
 
