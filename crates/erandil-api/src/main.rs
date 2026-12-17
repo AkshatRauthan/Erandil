@@ -2,6 +2,7 @@ mod config;
 mod daemons;
 mod middleware;
 mod modules;
+mod openapi;
 mod routes;
 mod services;
 mod state;
@@ -52,6 +53,9 @@ async fn main() -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     sqlx::raw_sql(include_str!("../../../migrations/0012_ai_coaching_reports.sql"))
+        .execute(&pool)
+        .await?;
+    sqlx::raw_sql(include_str!("../../../migrations/0013_dev_api_rbac_hardening.sql"))
         .execute(&pool)
         .await?;
     let redis_conn = connect_redis(&config.redis_url).await?;

@@ -95,6 +95,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/accounts/{id}/reset", post(positions::reset_account_handler))
         .route("/api/v1/replay/sessions", post(market::start_replay).get(market::list_replays))
         .route("/api/v1/replay/sessions/{id}", patch(market::control_replay))
+        .route("/api/v1/openapi.json", get(crate::openapi::get_openapi_json))
         .route("/api/v1/orders", post(place_order).get(get_orders).delete(cancel_all_orders))
         .route("/api/v1/orders/preview", post(preview_order))
         .route("/api/v1/rms/status", get(get_rms_status))

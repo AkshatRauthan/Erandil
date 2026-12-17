@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+body {
+  background-color: #0b0e14;
+  color: #eaecef;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+
+.mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
