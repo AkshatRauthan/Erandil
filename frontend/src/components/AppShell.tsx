@@ -20,7 +20,6 @@ import {
 import { api } from '../api/client';
 import { ErandilLogo } from './ErandilLogo';
 import { AlertToastStack } from './AlertToastStack';
-import { SystemTelemetryBar } from './SystemTelemetryBar';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useAlertStore } from '../stores/useAlertStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
@@ -404,8 +403,6 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
-
-      <SystemTelemetryBar />
 
       <AlertToastStack />
 
