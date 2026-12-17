@@ -1,3 +1,4 @@
+import type { UTCTimestamp } from 'lightweight-charts';
 import { create } from 'zustand';
 import type {
   ChartDrawing,
@@ -41,6 +42,10 @@ interface ChartStudyState {
   deleteDrawing: (instrumentKey: string, id: string) => void;
   undoDrawing: (instrumentKey: string) => void;
   clearDrawings: (instrumentKey: string) => void;
+  pushSystemLevels: (
+    instrumentKey: string,
+    levels: { price: number; color: string; label: string }[]
+  ) => void;
   addCustomIndicator: (ind: Omit<CustomIndicatorConfig, 'id' | 'visible'>) => void;
   toggleCustomIndicator: (id: string) => void;
   removeCustomIndicator: (id: string) => void;
@@ -109,6 +114,31 @@ export const useChartStudyStore = create<ChartStudyState>((set) => ({
     set((s) => {
       const next = { ...s.drawingsByInstrument };
       delete next[instrumentKey];
+      saveJson(DRAWINGS_STORAGE_KEY, next);
+      return { drawingsByInstrument: next };
+    }),
+
+  pushSystemLevels: (instrumentKey, levels) =>
+    set((s) => {
+      const nowSec = Math.floor(Date.now() / 1000) as UTCTimestamp;
+      const nowMs = Date.now();
+      const existing = (s.drawingsByInstrument[instrumentKey] ?? []).filter(
+        (d) => !d.id.startsWith('sys_')
+      );
+      const added: ChartDrawing[] = levels
+        .filter((l) => Number.isFinite(l.price) && l.price > 0)
+        .map((l, idx) => ({
+          id: `sys_${nowMs}_${idx}`,
+          tool: 'hline',
+          points: [{ time: nowSec, price: l.price }],
+          color: l.color,
+          label: l.label,
+          createdAt: nowMs,
+        }));
+      const next = {
+        ...s.drawingsByInstrument,
+        [instrumentKey]: [...existing, ...added],
+      };
       saveJson(DRAWINGS_STORAGE_KEY, next);
       return { drawingsByInstrument: next };
     }),

@@ -44,6 +44,8 @@ interface MarketState {
   prevCloseById: Record<number, number>;
   selectedSymbolId: number;
   marketSegment: MarketSegment;
+  equityRegion: 'IN' | 'US';
+  fnoUnderlying: string;
   accounts: TradingAccount[];
   activeAccountId: string | null;
   orders: Order[];
@@ -57,6 +59,8 @@ interface MarketState {
   refreshAccountState: () => Promise<void>;
   setSelectedSymbolId: (id: number) => void;
   setMarketSegment: (segment: MarketSegment) => void;
+  setEquityRegion: (region: 'IN' | 'US') => void;
+  setFnoUnderlying: (underlying: string) => void;
   setActiveAccountId: (id: string) => void;
   setWsMode: (mode: 'live' | 'replay') => void;
   connectWs: (mode?: 'live' | 'replay') => void;
@@ -87,6 +91,8 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   prevCloseById: {},
   selectedSymbolId: 1,
   marketSegment: 'EQUITY',
+  equityRegion: (typeof window !== 'undefined' && localStorage.getItem('erandil:equity_region') === 'US') ? 'US' : 'IN',
+  fnoUnderlying: (typeof window !== 'undefined' && localStorage.getItem('erandil:fno_underlying')) || 'NIFTY',
   accounts: [],
   activeAccountId: null,
   orders: [],
@@ -187,6 +193,24 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       marketSegment: segment,
       selectedSymbolId: firstInSegment ? firstInSegment.symbol_id : get().selectedSymbolId,
     });
+  },
+
+  setEquityRegion: (region) => {
+    try {
+      localStorage.setItem('erandil:equity_region', region);
+    } catch {
+      // ignore
+    }
+    set({ equityRegion: region });
+  },
+
+  setFnoUnderlying: (underlying) => {
+    try {
+      localStorage.setItem('erandil:fno_underlying', underlying);
+    } catch {
+      // ignore
+    }
+    set({ fnoUnderlying: underlying });
   },
 
   setActiveAccountId: (id) => {
