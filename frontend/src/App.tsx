@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
 import { AuthPage } from './pages/AuthPage';
-import { OptionChainPage } from './pages/OptionChainPage';
+import { MarketsPage } from './pages/MarketsPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { PortfolioPage } from './pages/PortfolioPage';
 import { ReplayPage } from './pages/ReplayPage';
@@ -44,7 +44,7 @@ export function App() {
           <Route path="/auth" element={<AuthPage />} />
           <Route element={<AppShell />}>
             <Route path="/" element={<TerminalPage />} />
-            <Route path="/option-chain" element={<OptionChainPage />} />
+            <Route path="/markets" element={<MarketsPage />} />
             <Route path="/replay" element={<ReplayPage />} />
             <Route path="/portfolio" element={<PortfolioPage />} />
             <Route path="/orders" element={<OrdersPage />} />

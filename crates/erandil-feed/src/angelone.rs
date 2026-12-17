@@ -51,6 +51,8 @@ fn scrip_map() -> &'static DashMap<String, AngelTokenMeta> {
         for (key, ex_type, seg, tok) in [
             ("NSE:NIFTY50", 1u8, "NSE", "99926000"),
             ("NSE:BANKNIFTY", 1u8, "NSE", "99926009"),
+            ("NSE:FINNIFTY", 1u8, "NSE", "99926037"),
+            ("BSE:SENSEX", 3u8, "BSE", "99919000"),
             ("NSE:RELIANCE", 1u8, "NSE", "2885"),
             ("NSE:TCS", 1u8, "NSE", "11536"),
             ("NSE:HDFCBANK", 1u8, "NSE", "1333"),

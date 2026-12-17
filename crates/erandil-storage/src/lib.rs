@@ -78,6 +78,9 @@ pub async fn seed_indian_instruments(
         ("NSE:TCS", "NSE", "TCS"),
         ("NSE:HDFCBANK", "NSE", "HDFCBANK"),
         ("NSE:NIFTY50", "NSE", "NIFTY50"),
+        ("NSE:BANKNIFTY", "NSE", "BANKNIFTY"),
+        ("NSE:FINNIFTY", "NSE", "FINNIFTY"),
+        ("BSE:SENSEX", "BSE", "SENSEX"),
     ];
 
     for (key, exch, sym) in equities {
@@ -104,25 +107,33 @@ pub async fn seed_indian_instruments(
         count += 1;
     }
 
-    // NIFTY Futures
-    let fut_key = "NFO:NIFTY_FUT";
-    let fut_id = interner.intern(fut_key);
-    sqlx::query(
-        r#"
-        INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, expiry, is_active)
-        VALUES ($1, $2, 'NFO', 'NIFTY_FUT', 'FUTURE', 75, 0.05, '2026-12-31', TRUE)
-        ON CONFLICT (instrument_key) DO UPDATE SET is_active = TRUE
-        "#,
-    )
-    .bind(fut_id.0 as i32)
-    .bind(fut_key)
-    .execute(pool)
-    .await?;
-    let fut_db_id: i32 = sqlx::query_scalar("SELECT symbol_id FROM instruments WHERE instrument_key = $1")
+    // Index Futures (NIFTY, BANKNIFTY, FINNIFTY)
+    for (fut_key, fut_sym, lot) in [
+        ("NFO:NIFTY_FUT", "NIFTY_FUT", 75),
+        ("NFO:BANKNIFTY_FUT", "BANKNIFTY_FUT", 30),
+        ("NFO:FINNIFTY_FUT", "FINNIFTY_FUT", 65),
+    ] {
+        let fut_id = interner.intern(fut_key);
+        sqlx::query(
+            r#"
+            INSERT INTO instruments (symbol_id, instrument_key, exchange, symbol, asset_class, lot_size, tick_size, expiry, is_active)
+            VALUES ($1, $2, 'NFO', $3, 'FUTURE', $4, 0.05, '2026-12-31', TRUE)
+            ON CONFLICT (instrument_key) DO UPDATE SET is_active = TRUE
+            "#,
+        )
+        .bind(fut_id.0 as i32)
         .bind(fut_key)
-        .fetch_one(pool)
+        .bind(fut_sym)
+        .bind(lot)
+        .execute(pool)
         .await?;
-    interner.register(fut_key, SymbolId(fut_db_id as u32));
+        let fut_db_id: i32 = sqlx::query_scalar("SELECT symbol_id FROM instruments WHERE instrument_key = $1")
+            .bind(fut_key)
+            .fetch_one(pool)
+            .await?;
+        interner.register(fut_key, SymbolId(fut_db_id as u32));
+        count += 1;
+    }
     count += 1;
 
     // NIFTY Options (24400..=24900 step 50, CE & PE)

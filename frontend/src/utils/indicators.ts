@@ -89,3 +89,65 @@ export function computeVwap(bars: OhlcvBar[]): LineData[] {
   }
   return out;
 }
+
+export function computeSuperTrend(
+  bars: OhlcvBar[],
+  period = 10,
+  multiplier = 3
+): LineData[] {
+  if (bars.length < period + 1) return [];
+  const tr: number[] = [];
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (i === 0) {
+      tr.push(b.high - b.low);
+    } else {
+      const prevClose = bars[i - 1].close;
+      tr.push(
+        Math.max(
+          b.high - b.low,
+          Math.abs(b.high - prevClose),
+          Math.abs(b.low - prevClose)
+        )
+      );
+    }
+  }
+
+  // Wilder's / simple ATR seed
+  let atr = tr.slice(0, period).reduce((a, v) => a + v, 0) / period;
+  const out: LineData[] = [];
+  let finalUpper = 0;
+  let finalLower = 0;
+  let trendUp = true;
+
+  for (let i = period - 1; i < bars.length; i++) {
+    if (i > period - 1) {
+      atr = (atr * (period - 1) + tr[i]) / period;
+    }
+    const b = bars[i];
+    const hl2 = (b.high + b.low) / 2;
+    const basicUpper = hl2 + multiplier * atr;
+    const basicLower = hl2 - multiplier * atr;
+
+    if (i === period - 1) {
+      finalUpper = basicUpper;
+      finalLower = basicLower;
+      trendUp = b.close >= hl2;
+    } else {
+      const prevClose = bars[i - 1].close;
+      finalUpper = basicUpper < finalUpper || prevClose > finalUpper ? basicUpper : finalUpper;
+      finalLower = basicLower > finalLower || prevClose < finalLower ? basicLower : finalLower;
+      if (trendUp && b.close < finalLower) {
+        trendUp = false;
+      } else if (!trendUp && b.close > finalUpper) {
+        trendUp = true;
+      }
+    }
+
+    out.push({
+      time: b.time,
+      value: trendUp ? finalLower : finalUpper,
+    });
+  }
+  return out;
+}

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import {
+  Activity,
   BarChart3,
   CandlestickChart,
   Check,
   ChevronDown,
   History,
-  Layers,
   ListOrdered,
   LogOut,
   Search,
@@ -18,7 +18,6 @@ import { useAuthStore } from '../stores/useAuthStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import { formatMoney, formatPrice } from '../utils/format';
 import {
-  getInstrumentSegment,
   MARKET_SEGMENT_LABELS,
   type MarketSegment,
 } from '../utils/segment';
@@ -26,7 +25,7 @@ import { GlobalSearchModal } from './GlobalSearchModal';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Terminal', icon: CandlestickChart },
-  { to: '/option-chain', label: 'Option Chain', icon: Layers },
+  { to: '/markets', label: 'Markets', icon: Activity },
   { to: '/replay', label: 'Market Replay', icon: History },
   { to: '/portfolio', label: 'Portfolio & Journal', icon: BarChart3 },
   { to: '/orders', label: 'Orders & Ledger', icon: ListOrdered },
@@ -84,16 +83,24 @@ export function AppShell() {
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
 
-  const tickerItems = instruments
-    .filter((i) => getInstrumentSegment(i.instrument_key) === marketSegment)
-    .slice(0, 4)
-    .map((inst) => {
-      const tick = ticks[inst.symbol_id];
-      const ltp = tick ? Number(tick.ltp) : null;
-      const prev = prevCloseById[inst.symbol_id];
-      const chgPct = ltp !== null && prev ? ((ltp - prev) / prev) * 100 : 0;
-      return { inst, ltp, chgPct };
-    });
+  const PREFERRED_HEADER_KEYS: Record<MarketSegment, string[]> = {
+    EQUITY: ['NSE:NIFTY50', 'NSE:BANKNIFTY', 'BSE:SENSEX', 'NASDAQ:QQQ'],
+    FNO: ['NFO:NIFTY_FUT', 'NFO:BANKNIFTY_FUT', 'NFO:FINNIFTY_FUT', 'NSE:NIFTY50'],
+    CRYPTO: ['BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'BINANCE:SOLUSDT'],
+  };
+
+  const preferredKeys = PREFERRED_HEADER_KEYS[marketSegment];
+  const pickedHeaderInstruments = preferredKeys
+    .map((k) => instruments.find((i) => i.instrument_key === k))
+    .filter((i): i is (typeof instruments)[number] => Boolean(i));
+
+  const tickerItems = pickedHeaderInstruments.map((inst) => {
+    const tick = ticks[inst.symbol_id];
+    const ltp = tick ? Number(tick.ltp) : null;
+    const prev = prevCloseById[inst.symbol_id];
+    const chgPct = ltp !== null && prev ? ((ltp - prev) / prev) * 100 : 0;
+    return { inst, ltp, chgPct };
+  });
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#0B0E14] text-[#EAECEF]">
@@ -106,7 +113,7 @@ export function AppShell() {
           </div>
 
           <div className="hidden xl:flex min-w-0 items-center gap-2 overflow-hidden border-l border-[#1E2433] pl-3">
-            {tickerItems.slice(0, 3).map(({ inst, ltp, chgPct }) => {
+            {tickerItems.map(({ inst, ltp, chgPct }) => {
               const positive = chgPct >= 0;
               return (
                 <button
@@ -116,7 +123,9 @@ export function AppShell() {
                   className="flex shrink-0 items-center gap-1.5 rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1 text-xs hover:border-[#2C354B] transition-colors"
                 >
                   <span className="font-semibold text-[#848E9C]">
-                    {inst.instrument_key.split(':')[1]}
+                    {inst.instrument_key === 'NASDAQ:QQQ'
+                      ? 'NASDAQ (QQQ)'
+                      : inst.instrument_key.split(':')[1]}
                   </span>
                   <span className="mono font-semibold text-[#EAECEF]">
                     {ltp !== null ? formatPrice(ltp) : '—'}

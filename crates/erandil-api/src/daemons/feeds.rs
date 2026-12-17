@@ -149,7 +149,15 @@ pub fn spawn_market_feeds(
         let tx_ao = tick_tx.clone();
         tokio::spawn(async move {
             let _ = sync_angelone_scrip_master().await;
-            for key in ["NSE:NIFTY50", "NSE:RELIANCE", "NSE:TCS", "NSE:HDFCBANK"] {
+            for key in [
+                "NSE:NIFTY50",
+                "NSE:BANKNIFTY",
+                "NSE:FINNIFTY",
+                "BSE:SENSEX",
+                "NSE:RELIANCE",
+                "NSE:TCS",
+                "NSE:HDFCBANK",
+            ] {
                 let sid = interner_ao.intern(key);
                 if let Ok(bars) = fetch_angelone_candles(&cfg_ao, key, sid, "1m", 15).await
                     && !bars.is_empty()
@@ -169,10 +177,18 @@ pub fn spawn_market_feeds(
                             timestamp: last.time,
                             ingest_ts_ns: chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
                         });
-                        if key == "NSE:NIFTY50" {
+                        if key == "NSE:NIFTY50"
+                            || key == "NSE:BANKNIFTY"
+                            || key == "NSE:FINNIFTY"
+                        {
                             use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
                             let spot_f = last.close.to_f64().unwrap_or(25650.0);
-                            let fut_sid = interner_ao.intern("NFO:NIFTY_FUT");
+                            let fut_key = match key {
+                                "NSE:BANKNIFTY" => "NFO:BANKNIFTY_FUT",
+                                "NSE:FINNIFTY" => "NFO:FINNIFTY_FUT",
+                                _ => "NFO:NIFTY_FUT",
+                            };
+                            let fut_sid = interner_ao.intern(fut_key);
                             let fut_px = last.close + rust_decimal::Decimal::from(45);
                             let _ = tx_ao.send(MarketTick {
                                 symbol_id: fut_sid,
@@ -187,6 +203,7 @@ pub fn spawn_market_feeds(
                                 timestamp: last.time,
                                 ingest_ts_ns: chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
                             });
+                            if key == "NSE:NIFTY50" {
                             let base_strike = ((spot_f / 50.0).round() as i32) * 50;
                             for strike in ((base_strike - 250)..=(base_strike + 250)).step_by(50) {
                                 for is_call in [true, false] {
@@ -223,6 +240,7 @@ pub fn spawn_market_feeds(
                                     });
                                 }
                             }
+                            }
                         }
                     }
                     if upsert_candles_1m(&pool_ao, &bars).await.is_ok() {
@@ -236,6 +254,8 @@ pub fn spawn_market_feeds(
                 vec![
                     "NSE:NIFTY50".to_string(),
                     "NSE:BANKNIFTY".to_string(),
+                    "NSE:FINNIFTY".to_string(),
+                    "BSE:SENSEX".to_string(),
                     "NSE:RELIANCE".to_string(),
                     "NSE:TCS".to_string(),
                     "NSE:HDFCBANK".to_string(),

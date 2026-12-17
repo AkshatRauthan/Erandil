@@ -92,3 +92,22 @@ input[type="range"].erandil-slider::-moz-range-thumb {
   box-shadow: 0 0 0 2px #0B0E14;
   cursor: pointer;
 }
+
+@keyframes symbolMarquee {
+  0%, 15% {
+    transform: translateX(0);
+  }
+  85%, 100% {
+    transform: translateX(var(--marquee-shift, 0px));
+  }
+}
+
+.symbol-marquee-track {
+  display: inline-block;
+  animation: symbolMarquee 6s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.symbol-marquee-track:hover {
+  animation-play-state: paused;
+}

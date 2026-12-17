@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minimize2, X } from 'lucide-react';
+import { Maximize2, Minimize2, Plus, X } from 'lucide-react';
 import {
   createChart,
   ColorType,
@@ -9,11 +9,18 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type SeriesMarker,
+  type Time,
   type UTCTimestamp,
   type HistogramData,
 } from 'lightweight-charts';
 import { api } from '../api/client';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
+import { useChartStudyStore } from '../stores/useChartStudyStore';
+import { ChartDrawingToolbar } from './ChartDrawingToolbar';
+import { ChartDrawingOverlay } from './ChartDrawingOverlay';
+import { CustomIndicatorModal } from './CustomIndicatorModal';
+import { STUDY_COLORS, type DrawingTool } from '../types/chartStudy';
 import { formatMoney } from '../utils/format';
 import {
   getDefaultProductForSegment,
@@ -24,6 +31,7 @@ import {
   computeBollinger,
   computeEma,
   computeSma,
+  computeSuperTrend,
   computeVwap,
   toHeikinAshi,
   type OhlcvBar,
@@ -79,6 +87,50 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
   const [isFloating, setIsFloating] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const symbolBoxRef = useRef<HTMLDivElement | null>(null);
+  const symbolTextRef = useRef<HTMLSpanElement | null>(null);
+  const [marqueeShift, setMarqueeShift] = useState(0);
+
+  useEffect(() => {
+    const measure = () => {
+      const box = symbolBoxRef.current;
+      const txt = symbolTextRef.current;
+      if (!box || !txt) return;
+      const overflow = txt.scrollWidth - box.clientWidth;
+      setMarqueeShift(overflow > 2 ? overflow : 0);
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [instrumentKey, isFloating]);
+
+  // Study & Drawing Tools state (auto-persisted via useChartStudyStore)
+  const [activeTool, setActiveTool] = useState<DrawingTool>('select');
+  const [activeColor, setActiveColor] = useState<string>(STUDY_COLORS[0]);
+  const [activeEmoji, setActiveEmoji] = useState<string>('🚀');
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [showCustomIndModal, setShowCustomIndModal] = useState(false);
+  const customSeriesMapRef = useRef<Map<string, ISeriesApi<'Line'>[]>>(new Map());
+
+  const drawingsByInstrument = useChartStudyStore((s) => s.drawingsByInstrument);
+  const customIndicators = useChartStudyStore((s) => s.customIndicators);
+  const studiesLocked = useChartStudyStore((s) => s.studiesLocked);
+  const studiesHidden = useChartStudyStore((s) => s.studiesHidden);
+  const toggleStudiesLocked = useChartStudyStore((s) => s.toggleStudiesLocked);
+  const toggleStudiesHidden = useChartStudyStore((s) => s.toggleStudiesHidden);
+  const addDrawing = useChartStudyStore((s) => s.addDrawing);
+  const updateDrawing = useChartStudyStore((s) => s.updateDrawing);
+  const deleteDrawing = useChartStudyStore((s) => s.deleteDrawing);
+  const undoDrawing = useChartStudyStore((s) => s.undoDrawing);
+  const clearDrawings = useChartStudyStore((s) => s.clearDrawings);
+  const addCustomIndicator = useChartStudyStore((s) => s.addCustomIndicator);
+  const toggleCustomIndicator = useChartStudyStore((s) => s.toggleCustomIndicator);
+  const removeCustomIndicator = useChartStudyStore((s) => s.removeCustomIndicator);
+
+  const symbolDrawings = useMemo(
+    () => drawingsByInstrument[instrumentKey] ?? [],
+    [drawingsByInstrument, instrumentKey]
+  );
 
   const updateLegendDom = (bar: OhlcvBar | null) => {
     const el = legendElRef.current;
@@ -123,7 +175,17 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
   const pushToast = useToastStore((s) => s.push);
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
-  const lotSize = instrumentMetaById[symbolId]?.lot_size ?? '1';
+  const contractMeta = instrumentMetaById[symbolId];
+  const lotSize = contractMeta?.lot_size ?? '1';
+  const isContract =
+    Boolean(contractMeta?.expiry) ||
+    contractMeta?.asset_class === 'FUTURE' ||
+    contractMeta?.asset_class === 'OPTION' ||
+    segment === 'FNO';
+  const contractExpiry =
+    contractMeta?.expiry ?? (segment === 'FNO' ? '2026-12-31' : null);
+  const isContractRef = useRef(isContract);
+  isContractRef.current = isContract;
 
   useEffect(() => {
     setQtProduct(getDefaultProductForSegment(segment));
@@ -131,13 +193,34 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
   }, [segment, symbolId, lotSize]);
 
   useEffect(() => {
-    if (!isFloating) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFloating(false);
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.isContentEditable;
+      if (isTyping) return;
+
+      if (e.key === 'Escape') {
+        if (activeTool !== 'select') {
+          setActiveTool('select');
+        } else if (selectedDrawingId) {
+          setSelectedDrawingId(null);
+        } else if (isFloating) {
+          setIsFloating(false);
+        }
+      } else if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        selectedDrawingId &&
+        !studiesLocked
+      ) {
+        deleteDrawing(instrumentKey, selectedDrawingId);
+        setSelectedDrawingId(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isFloating]);
+  }, [activeTool, selectedDrawingId, isFloating, instrumentKey, deleteDrawing, studiesLocked]);
 
   const handleQuickTrade = async (side: 'BUY' | 'SELL') => {
     if (!activeAccount) {
@@ -377,6 +460,9 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
           const addedCount = byTime.size - prevCount;
           if (addedCount <= 0) {
             hasMoreRef.current = false;
+            if (isContractRef.current) {
+              chartRef.current?.timeScale().applyOptions({ fixLeftEdge: true });
+            }
             return;
           }
           const merged = Array.from(byTime.values()).sort(
@@ -477,6 +563,66 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
 
     vwapRef.current?.applyOptions({ visible: indicators.vwap });
     if (indicators.vwap) vwapRef.current?.setData(computeVwap(bars));
+
+    // Sync user-defined custom indicators
+    const chart = chartRef.current;
+    if (chart) {
+      const activeIds = new Set(customIndicators.map((c) => c.id));
+      for (const [id, seriesList] of customSeriesMapRef.current.entries()) {
+        if (!activeIds.has(id)) {
+          for (const s of seriesList) {
+            try {
+              chart.removeSeries(s);
+            } catch {
+              // ignore if chart already disposed
+            }
+          }
+          customSeriesMapRef.current.delete(id);
+        }
+      }
+
+      for (const cfg of customIndicators) {
+        let seriesList = customSeriesMapRef.current.get(cfg.id);
+        const neededCount = cfg.type === 'bb' ? 2 : 1;
+        if (!seriesList || seriesList.length !== neededCount) {
+          if (seriesList) {
+            for (const s of seriesList) {
+              try {
+                chart.removeSeries(s);
+              } catch {
+                // ignore
+              }
+            }
+          }
+          seriesList = Array.from({ length: neededCount }, () =>
+            chart.addLineSeries({
+              color: cfg.color,
+              lineWidth: 1,
+              lineStyle: cfg.type === 'bb' ? LineStyle.Dashed : LineStyle.Solid,
+              priceLineVisible: false,
+              lastValueVisible: false,
+            })
+          );
+          customSeriesMapRef.current.set(cfg.id, seriesList);
+        }
+        for (const s of seriesList) {
+          s.applyOptions({ visible: cfg.visible, color: cfg.color });
+        }
+        if (cfg.visible) {
+          if (cfg.type === 'ema') {
+            seriesList[0].setData(computeEma(bars, cfg.period));
+          } else if (cfg.type === 'sma') {
+            seriesList[0].setData(computeSma(bars, cfg.period));
+          } else if (cfg.type === 'bb') {
+            const bb = computeBollinger(bars, cfg.period, cfg.multiplier ?? 2);
+            seriesList[0].setData(bb.upper);
+            seriesList[1].setData(bb.lower);
+          } else if (cfg.type === 'supertrend') {
+            seriesList[0].setData(computeSuperTrend(bars, cfg.period, cfg.multiplier ?? 3));
+          }
+        }
+      }
+    }
   };
 
   const syncAllSeriesRef = useRef(syncAllSeries);
@@ -491,11 +637,15 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     barsRef.current = [];
     barMapRef.current.clear();
     updateLegendDom(null);
+    chartRef.current?.timeScale().applyOptions({ fixLeftEdge: false });
 
     api
       .getCandles(symbolId, interval, 1000)
       .then((rows) => {
         if (cancelled) return;
+        if (isContract && rows.length < 1000) {
+          hasMoreRef.current = false;
+        }
         const byTime = new Map<number, OhlcvBar>();
         for (const c of rows) {
           const t = Math.floor(new Date(c.time).getTime() / 1000);
@@ -545,6 +695,9 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
         } else {
           chartRef.current?.timeScale().fitContent();
         }
+        chartRef.current?.timeScale().applyOptions({
+          fixLeftEdge: isContract && !hasMoreRef.current,
+        });
         chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
       })
       .catch(() => {
@@ -560,10 +713,57 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
     };
   }, [symbolId, interval]);
 
-  // Re-sync when chartMode or indicators change
+  // Re-sync when chartMode, indicators, or customIndicators change
   useEffect(() => {
     syncAllSeries(barsRef.current);
-  }, [chartMode, indicators]);
+  }, [chartMode, indicators, customIndicators]);
+
+  // Sync user study markers (Buy / Sell / Flag) + Contract Inception marker onto candlestick series
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+    const lifecycleMarkers: SeriesMarker<Time>[] =
+      isContract && barsRef.current.length > 0
+        ? [
+            {
+              time: barsRef.current[0].time as Time,
+              position: 'belowBar',
+              color: '#F59E0B',
+              shape: 'square',
+              text: 'CONTRACT START',
+            },
+          ]
+        : [];
+    const userMarkers: SeriesMarker<Time>[] = studiesHidden
+      ? []
+      : symbolDrawings
+          .filter(
+            (d) =>
+              (d.tool === 'marker_buy' ||
+                d.tool === 'marker_sell' ||
+                d.tool === 'marker_flag') &&
+              d.points[0]
+          )
+          .map((d) => {
+            const isBuy = d.tool === 'marker_buy';
+            const isSell = d.tool === 'marker_sell';
+            return {
+              time: d.points[0].time as Time,
+              position: (isBuy ? 'belowBar' : 'aboveBar') as SeriesMarker<Time>['position'],
+              color: d.color,
+              shape: (isBuy ? 'arrowUp' : isSell ? 'arrowDown' : 'circle') as SeriesMarker<Time>['shape'],
+              text: d.label || (isBuy ? 'BUY' : isSell ? 'SELL' : 'FLAG'),
+            };
+          });
+    const markers = [...lifecycleMarkers, ...userMarkers].sort(
+      (a, b) => (a.time as number) - (b.time as number)
+    );
+    try {
+      series.setMarkers(markers);
+    } catch {
+      // ignore if series has no bars yet
+    }
+  }, [symbolDrawings, loading, studiesHidden, isContract]);
 
   // Update latest bar on live tick
   useEffect(() => {
@@ -721,17 +921,35 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
       <div className="border-b border-[#1E2433] bg-[#12161F] px-3 py-1.5 space-y-1.5">
         {/* Upper Line: Symbol, Timeframes, Chart Types on Left — Magnet, Log, Fit on Right */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs font-bold text-[#EAECEF] pr-1 truncate">{instrumentKey}</span>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div
+              ref={symbolBoxRef}
+              title={instrumentKey}
+              className="max-w-[96px] shrink-0 overflow-hidden whitespace-nowrap pr-1"
+            >
+              <span
+                ref={symbolTextRef}
+                style={
+                  marqueeShift > 0
+                    ? ({ '--marquee-shift': `-${marqueeShift}px` } as React.CSSProperties)
+                    : undefined
+                }
+                className={`inline-block text-xs font-bold text-[#EAECEF] ${
+                  marqueeShift > 0 ? 'symbol-marquee-track' : ''
+                }`}
+              >
+                {instrumentKey}
+              </span>
+            </div>
 
             {/* Timeframes */}
-            <div className="flex items-center gap-0.5 border-l border-[#1E2433] pl-2">
+            <div className="flex shrink-0 items-center gap-0.5 border-l border-[#1E2433] pl-1.5">
               {INTERVALS.map((iv) => (
                 <button
                   key={iv}
                   type="button"
                   onClick={() => setInterval(iv)}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                     interval === iv
                       ? 'bg-[#3B82F6]/20 text-[#3B82F6]'
                       : 'text-[#848E9C] hover:bg-[#171C28] hover:text-[#EAECEF]'
@@ -743,7 +961,7 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
             </div>
 
             {/* Chart Types */}
-            <div className="flex items-center gap-0.5 border-l border-[#1E2433] pl-2">
+            <div className="flex shrink-0 items-center gap-0.5 border-l border-[#1E2433] pl-1.5">
               {(
                 [
                   ['candles', 'Candles'],
@@ -756,7 +974,7 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
                   key={mode}
                   type="button"
                   onClick={() => setChartMode(mode)}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                     chartMode === mode
                       ? 'bg-[#171C28] text-[#EAECEF] ring-1 ring-[#3B82F6]/40'
                       : 'text-[#848E9C] hover:text-[#EAECEF]'
@@ -827,7 +1045,10 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
               title="Toggle Price Auto-Scale"
               onClick={() => {
                 setAutoScale(true);
-                chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+                chartRef.current?.timeScale().applyOptions({
+          fixLeftEdge: isContract && !hasMoreRef.current,
+        });
+        chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
               }}
               className={`rounded border px-2 py-0.5 ${
                 autoScale
@@ -851,7 +1072,10 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
                 } else {
                   chartRef.current?.timeScale().fitContent();
                 }
-                chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+                chartRef.current?.timeScale().applyOptions({
+          fixLeftEdge: isContract && !hasMoreRef.current,
+        });
+        chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
               }}
               className="rounded border border-[#1E2433] px-2 py-0.5 text-[#848E9C] hover:text-[#EAECEF]"
             >
@@ -862,7 +1086,10 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
               title="Show all loaded history"
               onClick={() => {
                 chartRef.current?.timeScale().fitContent();
-                chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+                chartRef.current?.timeScale().applyOptions({
+          fixLeftEdge: isContract && !hasMoreRef.current,
+        });
+        chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
               }}
               className="rounded border border-[#1E2433] px-2 py-0.5 text-[#848E9C] hover:text-[#EAECEF]"
             >
@@ -901,8 +1128,8 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
         </div>
 
         {/* Lower Line: Indicators & Status */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 text-[10px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1 text-[10px]">
             {(
               [
                 ['ema9', 'EMA9', '#F59E0B'],
@@ -926,24 +1153,142 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
                 {label}
               </button>
             ))}
+
+            {customIndicators.map((ci) => (
+              <div
+                key={ci.id}
+                className={`flex items-center gap-1 rounded border px-1.5 py-0.5 font-semibold ${
+                  ci.visible
+                    ? 'border-[#3B82F6]/50 bg-[#171C28] text-[#EAECEF]'
+                    : 'border-[#1E2433] text-[#848E9C]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleCustomIndicator(ci.id)}
+                  className="flex items-center"
+                >
+                  <span
+                    className="mr-1 inline-block h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: ci.color }}
+                  />
+                  {ci.type.toUpperCase()}
+                  {ci.period}
+                  {ci.multiplier ? `(${ci.multiplier})` : ''}
+                </button>
+                <button
+                  type="button"
+                  title="Remove custom indicator"
+                  onClick={() => removeCustomIndicator(ci.id)}
+                  className="text-[#848E9C] hover:text-[#F23645]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => setShowCustomIndModal(true)}
+              className="flex items-center gap-0.5 rounded border border-dashed border-[#3B82F6]/40 px-1.5 py-0.5 font-semibold text-[#3B82F6] hover:bg-[#3B82F6]/10"
+            >
+              <Plus className="h-2.5 w-2.5" />
+              Indicator
+            </button>
           </div>
 
-          {(loading || loadingMore) && (
-            <span className="text-[11px] text-[#848E9C]">
-              {loadingMore ? 'Loading history...' : 'Loading...'}
-            </span>
-          )}
+          <div className="flex items-center gap-2 text-[10px] text-[#848E9C]">
+            {isContract && (
+              <span className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1.5 py-0.5 font-semibold text-[#F59E0B]">
+                Contract{contractExpiry ? ` · Exp ${contractExpiry}` : ''}
+              </span>
+            )}
+            {symbolDrawings.length > 0 && (
+              <span className="rounded border border-[#089981]/30 bg-[#089981]/10 px-1.5 py-0.5 text-[#089981]">
+                {symbolDrawings.length} {symbolDrawings.length === 1 ? 'study' : 'studies'} saved
+              </span>
+            )}
+            {(loading || loadingMore) && (
+              <span>{loadingMore ? 'Loading history...' : 'Loading...'}</span>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Canvas + Floating OHLCV Legend */}
-      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
-        <div
-          ref={legendElRef}
-          style={{ display: 'none' }}
-          className="pointer-events-none absolute left-3 top-2 z-10 items-center gap-3 rounded bg-[#0B0E14]/80 px-2.5 py-1 text-[11px] mono backdrop-blur-sm border border-[#1E2433]/60"
+      {/* Drawing Rail + Canvas + Floating OHLCV Legend */}
+      <div className="flex flex-1 min-h-0 w-full overflow-hidden">
+        <ChartDrawingToolbar
+          activeTool={activeTool}
+          onSelectTool={setActiveTool}
+          activeColor={activeColor}
+          onSelectColor={setActiveColor}
+          activeEmoji={activeEmoji}
+          onSelectEmoji={setActiveEmoji}
+          studiesLocked={studiesLocked}
+          onToggleLocked={toggleStudiesLocked}
+          studiesHidden={studiesHidden}
+          onToggleHidden={toggleStudiesHidden}
+          drawingCount={symbolDrawings.length}
+          onUndo={() => undoDrawing(instrumentKey)}
+          onClearAll={() => {
+            clearDrawings(instrumentKey);
+            setSelectedDrawingId(null);
+          }}
+          onExportJson={() => {
+            const payload = JSON.stringify(
+              {
+                instrumentKey,
+                exportedAt: new Date().toISOString(),
+                studies: symbolDrawings,
+                customIndicators,
+              },
+              null,
+              2
+            );
+            const blob = new Blob([payload], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${instrumentKey.replace(':', '_')}-studies.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+          }}
         />
-        <div ref={containerRef} className="absolute inset-0" />
+        <div className="relative flex-1 min-h-0 overflow-hidden">
+          <div
+            ref={legendElRef}
+            style={{ display: 'none' }}
+            className="pointer-events-none absolute left-3 top-2 z-20 items-center gap-3 rounded bg-[#0B0E14]/85 px-2.5 py-1 text-[11px] mono backdrop-blur-sm border border-[#1E2433]/60"
+          />
+          <div ref={containerRef} className="absolute inset-0" />
+          <ChartDrawingOverlay
+            chart={chartRef.current}
+            primarySeries={
+              chartMode === 'line'
+                ? lineSeriesRef.current
+                : chartMode === 'area'
+                  ? areaSeriesRef.current
+                  : candleSeriesRef.current
+            }
+            barsRef={barsRef}
+            drawings={symbolDrawings}
+            activeTool={activeTool}
+            activeColor={activeColor}
+            activeEmoji={activeEmoji}
+            studiesLocked={studiesLocked}
+            studiesHidden={studiesHidden}
+            contractStartTime={
+              isContract && barsRef.current.length > 0 ? barsRef.current[0].time : null
+            }
+            contractExpiry={isContract ? contractExpiry : null}
+            selectedId={selectedDrawingId}
+            onSelectDrawing={setSelectedDrawingId}
+            onAddDrawing={(d) => addDrawing(instrumentKey, d)}
+            onUpdateDrawing={(id, patch) => updateDrawing(instrumentKey, id, patch)}
+            onDeleteDrawing={(id) => deleteDrawing(instrumentKey, id)}
+            onCompleteTool={() => setActiveTool('select')}
+          />
+        </div>
       </div>
 
       {/* Floating Window Quick-Trade Footer Bar */}
@@ -1032,6 +1377,11 @@ export function CandlestickChart({ symbolId, instrumentKey }: CandlestickChartPr
         </div>
       )}
       </div>
+      <CustomIndicatorModal
+        open={showCustomIndModal}
+        onClose={() => setShowCustomIndModal(false)}
+        onAdd={addCustomIndicator}
+      />
     </>
   );
 }

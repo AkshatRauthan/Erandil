@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../api/client';
 import { CandlestickChart } from '../components/CandlestickChart';
@@ -185,14 +184,6 @@ export function TerminalPage() {
               </button>
             </div>
             <div className="flex items-center gap-3">
-              {marketSegment === 'FNO' && (
-                <Link
-                  to="/option-chain"
-                  className="rounded border border-[#3B82F6]/40 bg-[#3B82F6]/10 px-2 py-0.5 text-[11px] font-semibold text-[#3B82F6] hover:bg-[#3B82F6]/20"
-                >
-                  Open Option Chain
-                </Link>
-              )}
               {bottomTab === 'positions' && openPositions.length > 0 && (
                 <button
                   type="button"
