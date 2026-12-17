@@ -15,4 +15,8 @@ Planning and architecture specifications for **Erandil**, an All-Rust real-time 
 9. **[08-security-deployment-and-runbooks.md](./08-security-deployment-and-runbooks.md)** — Argon2id/AES-256-GCM secrets security, property/invariant & `erandil-bench` load testing, and Stage 0 local Docker Compose stack.
 10. **[09-api-providers-matrix.md](./09-api-providers-matrix.md)** — Complete table & Excalidraw chart of all free APIs (Binance, Alpaca, Finnhub, Upstox, Angel One, DhanHQ, Yahoo `.NS`, NSE Bhavcopy), their limits, and catches.
 11. **[10-trade-execution-infra-plan.md](./10-trade-execution-infra-plan.md)** — Complete Trade Execution Infrastructure plan: all order types (`Market`, `Limit`, `SL`, `SL-M`, `Trailing SL`, `Bracket/OCO`, `Cover`, `GTT`), validity (`IOC`/`FOK`/`DAY`/`GTC`), `Modify`, L2 partial fills, hedged option margin, multi-leg baskets, and E1–E4 build stages.
-12. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.
+12. **[11-next-phase-roadmap.md](./11-next-phase-roadmap.md)** — Principal Quant Product & Architecture Specification (`v2.0`): P0–P3 priorities and 90-Day Sprint Plan.
+13. **[12-sprint1-p0-hardening-plan.md](./12-sprint1-p0-hardening-plan.md)** — Sprint 1 (P0) Plan: Execution Realism (`ExecutionModel`, `LatencyQueue`), Hard Pre-Trade RMS, Feed Resilience, and Settlement/TimescaleDB.
+14. **[13-step2-ai-coach-plan.md](./13-step2-ai-coach-plan.md)** — Step 2 (P1) Plan: AI Behavioral & Quant Trade Coach (`CoachSnapshot`, `TiltSentinel`, Automated Coaching Reports, and Tool-Calling Copilot).
+15. **[14-step3-dev-platform-plan.md](./14-step3-dev-platform-plan.md)** — Step 3 (P1/P2) Plan: API Hardening (Idempotency, Token Bucket, RBAC, OpenAPI 3.1), Standalone Developer Portal, `erandil-py`, and `@erandil/sdk`.
+16. **[session-log.md](./session-log.md)** — Complete exported architecture, planning, and build conversation log.
