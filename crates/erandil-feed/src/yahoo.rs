@@ -55,6 +55,8 @@ pub fn to_yahoo_symbol(symbol: &str, exchange: &str) -> String {
         s
     } else if s == "NIFTY50" || s == "NIFTY 50" {
         "^NSEI".to_string()
+    } else if s == "BANKNIFTY" || s == "NIFTY BANK" {
+        "^NSEBANK".to_string()
     } else if exchange == "BSE" {
         format!("{s}.BO")
     } else {

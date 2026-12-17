@@ -77,6 +77,8 @@ pub async fn seed_indian_instruments(
         ("NSE:RELIANCE", "NSE", "RELIANCE"),
         ("NSE:TCS", "NSE", "TCS"),
         ("NSE:HDFCBANK", "NSE", "HDFCBANK"),
+        ("NSE:SUNPHARMA", "NSE", "SUNPHARMA"),
+        ("NSE:MARUTI", "NSE", "MARUTI"),
         ("NSE:NIFTY50", "NSE", "NIFTY50"),
         ("NSE:BANKNIFTY", "NSE", "BANKNIFTY"),
         ("NSE:FINNIFTY", "NSE", "FINNIFTY"),

@@ -258,10 +258,25 @@ pub async fn get_candles(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    let interval_secs: i64 = match q.interval.as_str() {
+        "1m" => 60,
+        "5m" => 300,
+        "15m" => 900,
+        "1h" => 3600,
+        "1d" => 86400,
+        _ => 60,
+    };
+    let is_stale_latest = q.before.is_none()
+        && candles
+            .last()
+            .map(|c| (chrono::Utc::now() - c.time).num_seconds() > interval_secs * 2)
+            .unwrap_or(true);
     let needs_backfill = candles.is_empty()
         || (q.interval != "1m" && candles.len() < 30)
         || (q.before.is_some() && candles.len() < 50)
-        || (AngelOneConfig::from_env().is_some() && candles.len() < 200);
+        || (AngelOneConfig::from_env().is_some() && candles.len() < 200)
+        || is_stale_latest
+        || candles.len() < (q.limit as usize).min(500);
 
     if needs_backfill && let Ok(Some(inst)) = get_instrument(&state.pool, sid).await {
         let end_ms = q.before.map(|sec| sec * 1000 - 1);
@@ -352,43 +367,79 @@ pub async fn get_candles(
     Ok(Json(candles))
 }
 
-pub async fn get_option_chain(State(state): State<AppState>) -> Json<OptionChainResponse> {
+#[derive(Deserialize)]
+pub struct OptionChainQuery {
+    pub underlying: Option<String>,
+}
+
+pub async fn get_option_chain(
+    State(state): State<AppState>,
+    Query(q): Query<OptionChainQuery>,
+) -> Json<OptionChainResponse> {
+    let raw_u = q.underlying.as_deref().unwrap_or("NIFTY").to_uppercase();
+    let (u_code, spot_key, step, default_spot): (&str, &str, i32, f64) =
+        if raw_u.contains("BANKNIFTY") {
+            ("BANKNIFTY", "NSE:BANKNIFTY", 100, 52400.0)
+        } else if raw_u.contains("FINNIFTY") {
+            ("FINNIFTY", "NSE:FINNIFTY", 50, 24200.0)
+        } else {
+            ("NIFTY", "NSE:NIFTY50", 50, 25600.0)
+        };
+
     let spot_tick = state
         .interner
-        .get_id("NSE:NIFTY50")
+        .get_id(spot_key)
         .and_then(|id| state.engine.latest_quote(id));
     let spot_price = spot_tick.as_ref().map(|t| t.ltp);
-    let spot_f64 = spot_price.and_then(|d| d.to_f64()).unwrap_or(24650.0);
+    let spot_f64 = spot_price
+        .and_then(|d| d.to_f64())
+        .filter(|&v| v > 0.0)
+        .unwrap_or(default_spot);
 
     let t_years = 7.0 / 365.0;
     let r = 0.065;
+    let atm = ((spot_f64 / step as f64).round() as i32) * step;
 
     let build_leg = |strike: i32, is_call: bool| -> OptionChainLeg {
         let suffix = if is_call { "CE" } else { "PE" };
-        let key = format!("NFO:NIFTY26DEC{strike}{suffix}");
+        let key = format!("NFO:{u_code}26DEC{strike}{suffix}");
         let sym_id = state.interner.intern(&key);
         let tick = state.engine.latest_quote(sym_id);
 
-        let greeks = tick.as_ref().and_then(|t| {
-            t.ltp.to_f64().map(|mkt| {
-                let iv = implied_volatility(mkt, spot_f64, strike as f64, t_years, r, is_call);
-                black_scholes_greeks(spot_f64, strike as f64, t_years, r, iv, is_call)
-            })
-        });
+        let k_f64 = strike as f64;
+        let intrinsic = if is_call {
+            (spot_f64 - k_f64).max(0.0)
+        } else {
+            (k_f64 - spot_f64).max(0.0)
+        };
+        let dist_steps = ((strike - atm).abs() as f64) / (step as f64);
+        let time_val = (spot_f64 * 0.0055 * (-0.18 * dist_steps).exp()).max(2.0);
+        let synth_ltp_f = (intrinsic + time_val).max(1.0);
+        let synth_ltp = Decimal::from_f64_retain((synth_ltp_f * 20.0).round() / 20.0);
+        let synth_oi = ((180_000.0 * (-0.12 * dist_steps).exp())
+            * if (is_call && strike >= atm) || (!is_call && strike <= atm) {
+                1.35
+            } else {
+                0.75
+            }) as u64;
+
+        let mkt_ltp = tick.as_ref().and_then(|t| t.ltp.to_f64()).unwrap_or(synth_ltp_f);
+        let iv = implied_volatility(mkt_ltp, spot_f64, k_f64, t_years, r, is_call);
+        let greeks = Some(black_scholes_greeks(spot_f64, k_f64, t_years, r, iv, is_call));
 
         OptionChainLeg {
             symbol_id: sym_id.0,
             instrument_key: key,
-            ltp: tick.as_ref().map(|t| t.ltp),
-            bid: tick.as_ref().map(|t| t.bid),
-            ask: tick.as_ref().map(|t| t.ask),
-            open_interest: tick.and_then(|t| t.open_interest),
+            ltp: tick.as_ref().map(|t| t.ltp).or(synth_ltp),
+            bid: tick.as_ref().map(|t| t.bid).or(synth_ltp),
+            ask: tick.as_ref().map(|t| t.ask).or(synth_ltp),
+            open_interest: tick.and_then(|t| t.open_interest).or(Some(synth_oi)),
             greeks,
         }
     };
 
-    let strikes = (24400..=24900)
-        .step_by(50)
+    let strikes = ((atm - 5 * step)..=(atm + 5 * step))
+        .step_by(step as usize)
         .map(|strike| OptionChainRow {
             strike,
             ce: build_leg(strike, true),
@@ -396,9 +447,15 @@ pub async fn get_option_chain(State(state): State<AppState>) -> Json<OptionChain
         })
         .collect();
 
+    let underlying_static: &'static str = match u_code {
+        "BANKNIFTY" => "NSE:BANKNIFTY",
+        "FINNIFTY" => "NSE:FINNIFTY",
+        _ => "NSE:NIFTY50",
+    };
+
     Json(OptionChainResponse {
-        underlying: "NSE:NIFTY50",
-        spot_price,
+        underlying: underlying_static,
+        spot_price: spot_price.or_else(|| Decimal::from_f64_retain(spot_f64)),
         expiry: "2026-12-31",
         strikes,
     })
@@ -467,4 +524,46 @@ pub async fn control_replay(
     }
 
     Ok(Json(ctrl.info()))
+}
+
+#[derive(Deserialize)]
+pub struct FnoAtmPackQuery {
+    pub underlying: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct FnoAtmPackResponse {
+    pub spot_key: String,
+    pub future_key: String,
+    pub atm_strike: i32,
+    pub ce_key: String,
+    pub pe_key: String,
+}
+
+pub async fn get_fno_atm_pack(
+    State(state): State<AppState>,
+    Query(q): Query<FnoAtmPackQuery>,
+) -> Json<FnoAtmPackResponse> {
+    let underlying = q.underlying.as_deref().unwrap_or("NSE:NIFTY50");
+    let spot_px = state
+        .interner
+        .get_id(underlying)
+        .and_then(|id| state.engine.latest_quote(id))
+        .and_then(|t| t.ltp.to_f64())
+        .unwrap_or(24650.0);
+    let atm_strike = (((spot_px / 50.0).round() as i32) * 50).clamp(24400, 24900);
+    let future_key = if underlying.contains("BANKNIFTY") {
+        "NFO:BANKNIFTY_FUT".to_string()
+    } else if underlying.contains("FINNIFTY") {
+        "NFO:FINNIFTY_FUT".to_string()
+    } else {
+        "NFO:NIFTY_FUT".to_string()
+    };
+    Json(FnoAtmPackResponse {
+        spot_key: underlying.to_string(),
+        future_key,
+        atm_strike,
+        ce_key: format!("NFO:NIFTY26DEC{atm_strike}CE"),
+        pe_key: format!("NFO:NIFTY26DEC{atm_strike}PE"),
+    })
 }
