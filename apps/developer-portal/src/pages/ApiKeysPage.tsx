@@ -35,72 +35,79 @@ const SCOPE_GROUPS = [
   },
   {
     group: 'Admin',
-    items: [{ id: 'admin:webhooks', desc: 'Create/manage outbound & inbound webhooks' }],
+    items: [{ id: 'webhooks:write', desc: 'Register, ping & retry signed webhooks' }],
   },
 ];
 
-const SEGMENT_OPTIONS = ['EQUITY', 'FNO', 'CRYPTO'];
+const SEGMENTS = ['EQUITY', 'FNO', 'CRYPTO'];
 
 export function ApiKeysPage({ env, onUseKey }: ApiKeysPageProps) {
   const [keys, setKeys] = useState<ApiKeyDto[]>([]);
   const [name, setName] = useState('');
-  const [keyEnv, setKeyEnv] = useState<PortalEnvironment>(env);
-  const [scopes, setScopes] = useState<string[]>(['read:market', 'read:portfolio']);
-  const [segments, setSegments] = useState<string[]>(['EQUITY', 'FNO', 'CRYPTO']);
+  const [selectedEnv, setSelectedEnv] = useState<PortalEnvironment>(env);
+  const [scopes, setScopes] = useState<string[]>([
+    'read:market',
+    'read:portfolio',
+    'trade:equity',
+    'trade:crypto',
+  ]);
+  const [segments, setSegments] = useState<string[]>(['EQUITY', 'CRYPTO']);
   const [ipAllowlist, setIpAllowlist] = useState('');
-  const [rateLimitPerMin, setRateLimitPerMin] = useState(120);
+  const [rateLimit, setRateLimit] = useState('120');
   const [createdSecret, setCreatedSecret] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    setKeyEnv(env);
+    setSelectedEnv(env);
   }, [env]);
 
-  const load = () => {
-    devFetch<ApiKeyDto[]>('/api/v1/developer/keys')
-      .then((data) => {
-        setKeys(data);
-        setErr(null);
-      })
-      .catch((e) => setErr(e instanceof Error ? e.message : 'Failed to load keys'));
+  const load = async () => {
+    try {
+      const list = await devFetch<ApiKeyDto[]>('/api/v1/developer/keys');
+      setKeys(list);
+      setErr(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Failed to load API keys');
+    }
   };
 
-  useEffect(load, []);
+  useEffect(() => {
+    void load();
+  }, []);
 
-  const toggle = (list: string[], val: string, setter: (next: string[]) => void) => {
-    setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
+  const toggle = (list: string[], val: string, set: (v: string[]) => void) => {
+    set(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErr(null);
+    if (!name.trim()) return;
     setLoading(true);
+    setErr(null);
     try {
+      const ips = ipAllowlist
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const res = await devFetch<CreatedApiKeyResponse>('/api/v1/developer/keys', {
         method: 'POST',
         body: JSON.stringify({
-          name: name.trim() || 'Quant Bot Key',
-          environment: keyEnv,
+          name: name.trim(),
+          environment: selectedEnv,
           scopes,
           allowed_segments: segments,
-          ip_allowlist: ipAllowlist.trim()
-            ? ipAllowlist
-                .split(',')
-                .map((s) => s.trim())
-                .filter(Boolean)
-            : undefined,
-          rate_limit_per_min: Number(rateLimitPerMin) || 120,
+          ip_allowlist: ips,
+          rate_limit_per_min: Math.max(10, Number(rateLimit) || 120),
         }),
       });
       setCreatedSecret(res.plaintext_secret);
       onUseKey(res.plaintext_secret);
       setName('');
-      setIpAllowlist('');
-      load();
+      await load();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to create key');
+      setErr(e instanceof Error ? e.message : 'Failed to generate API key');
     } finally {
       setLoading(false);
     }
@@ -114,9 +121,9 @@ export function ApiKeysPage({ env, onUseKey }: ApiKeysPageProps) {
       });
       setCreatedSecret(res.plaintext_secret);
       onUseKey(res.plaintext_secret);
-      load();
+      await load();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Rotate failed');
+      setErr(e instanceof Error ? e.message : 'Failed to rotate key');
     }
   };
 
@@ -124,9 +131,9 @@ export function ApiKeysPage({ env, onUseKey }: ApiKeysPageProps) {
     setErr(null);
     try {
       await devFetch(`/api/v1/developer/keys/${id}`, { method: 'DELETE' });
-      load();
+      await load();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Revoke failed');
+      setErr(e instanceof Error ? e.message : 'Failed to revoke key');
     }
   };
 
@@ -138,176 +145,238 @@ export function ApiKeysPage({ env, onUseKey }: ApiKeysPageProps) {
   };
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 p-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-[#EAECEF]">
+    <div className="mx-auto max-w-[1180px] space-y-6 px-6 py-8">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-5" style={{ borderColor: 'var(--border-hairline)' }}>
+        <div className="space-y-1">
+          <div className="text-xs font-semibold" style={{ color: 'var(--primary)' }}>
+            DEV PORTAL · CREDENTIALS
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Apps &amp; API Key Manager
           </h1>
-          <p className="mt-1 text-xs text-[#8B96A8]">
-            Kite Connect-style app keys with segment-isolated RBAC scopes, CIDR allowlisting, rotation &amp; Token Bucket rate caps.
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Issue segment-isolated RBAC keys with CIDR allowlists, rotation, and Redis token-bucket
+            rate limits.
           </p>
         </div>
-        <div className="flex items-center gap-2 mono text-[11px]">
-          <span className="rounded-md border border-[#1E2736] bg-[#0E131B] px-2.5 py-1 text-[#00C896]">
+        <div className="flex items-center gap-2 mono text-xs">
+          <span
+            className="rounded-full px-3 py-1 font-semibold"
+            style={{
+              backgroundColor: 'var(--bg-callout-success)',
+              color: 'var(--text-callout-success)',
+            }}
+          >
             {keys.filter((k) => k.status === 'ACTIVE').length} ACTIVE
           </span>
-          <span className="rounded-md border border-[#1E2736] bg-[#0E131B] px-2.5 py-1 text-[#8B96A8]">
+          <span
+            className="rounded-full px-3 py-1 font-medium"
+            style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)' }}
+          >
             {keys.length} TOTAL
           </span>
         </div>
       </div>
 
       {err && (
-        <div className="flex items-center gap-2 rounded-lg border border-[#F23645]/40 bg-[#F23645]/10 px-4 py-3 text-xs text-[#F87171]">
+        <div
+          className="flex items-center gap-2 rounded-2xl border px-4 py-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-callout-danger)',
+            borderColor: 'var(--border-callout-danger)',
+            color: 'var(--text-callout-danger)',
+          }}
+        >
           <ShieldAlert className="h-4 w-4 shrink-0" />
           <span>{err}</span>
         </div>
       )}
 
       {createdSecret && (
-        <div className="rounded-xl border border-[#00C896]/50 bg-[#00C896]/10 p-4 text-xs">
-          <div className="flex items-center gap-2 font-bold text-[#00C896]">
+        <div
+          className="space-y-2.5 rounded-2xl border p-4"
+          style={{
+            backgroundColor: 'var(--bg-callout-success)',
+            borderColor: 'var(--border-callout-success)',
+          }}
+        >
+          <div
+            className="flex items-center gap-2 text-xs font-semibold"
+            style={{ color: 'var(--text-callout-success)' }}
+          >
             <ShieldCheck className="h-4 w-4" />
-            Copy your API secret now — it will never be shown again (also saved in your Credentials Vault):
+            <span>
+              Copy your API secret now — it will never be shown again (also saved in your
+              Credentials Vault):
+            </span>
           </div>
-          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-            <code className="flex-1 rounded-md border border-[#00C896]/30 bg-[#080C12] px-3 py-2 mono text-[12px] text-[#EAECEF]">
+          <div className="flex flex-wrap items-center gap-2">
+            <code
+              className="min-w-0 flex-1 truncate rounded-xl border px-3 py-2 mono text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-callout-success)',
+                color: 'var(--text-primary)',
+              }}
+            >
               {createdSecret}
             </code>
             <button
               type="button"
               onClick={() => void copySecret()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#00C896] px-3.5 py-2 font-bold text-[#080B10] hover:opacity-90"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold text-white"
+              style={{ backgroundColor: 'var(--primary-cta)' }}
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Copied' : 'Copy'}
+              {copied ? 'Copied' : 'Copy Secret'}
             </button>
           </div>
         </div>
       )}
 
-      {/* Create App Form */}
-      <form onSubmit={handleCreate} className="dev-card space-y-4 rounded-xl p-5 text-xs">
-        <div className="flex items-center justify-between border-b border-[#1E2736] pb-3">
-          <span className="text-xs font-bold uppercase tracking-wider text-[#EAECEF]">
-            Create New API App
-          </span>
-          <div className="flex rounded-md border border-[#1E2736] bg-[#0A0F17] p-0.5 text-[11px]">
-            {(['LIVE_PAPER', 'REPLAY_SANDBOX'] as PortalEnvironment[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setKeyEnv(mode)}
-                className={`rounded px-2.5 py-1 font-semibold transition-colors ${
-                  keyEnv === mode
-                    ? mode === 'LIVE_PAPER'
-                      ? 'bg-[#00C896]/20 text-[#00C896]'
-                      : 'bg-[#F5B700]/20 text-[#F5B700]'
-                    : 'text-[#8B96A8] hover:text-[#EAECEF]'
-                }`}
-              >
-                {mode}
-              </button>
-            ))}
-          </div>
+      {/* Create Key Form */}
+      <form
+        onSubmit={(e) => void handleCreate(e)}
+        className="space-y-5 rounded-2xl border p-6"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-default)',
+        }}
+      >
+        <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+          <Plus className="h-4 w-4" style={{ color: 'var(--primary)' }} />
+          Create New API App
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-[#8B96A8]">App / Key Name</label>
+        <div className="grid gap-4 md:grid-cols-4">
+          <div className="space-y-1.5 text-xs">
+            <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+              App Name
+            </label>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. NFO Scalper Bot"
-              className="h-9 w-full rounded-md border border-[#1E2736] bg-[#0A0F17] px-3 text-[#EAECEF] placeholder-[#5D687B] focus:border-[#3B82F6] focus:outline-none"
+              required
+              className="h-9 w-full rounded-xl border px-3 focus:outline-none"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-default)',
+                color: 'var(--text-primary)',
+              }}
             />
           </div>
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-[#8B96A8]">
-              CIDR IP Allowlist (optional)
+
+          <div className="space-y-1.5 text-xs">
+            <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+              Environment
+            </label>
+            <select
+              value={selectedEnv}
+              onChange={(e) => setSelectedEnv(e.target.value as PortalEnvironment)}
+              className="h-9 w-full rounded-xl border px-3 py-0 mono text-xs leading-9 focus:outline-none"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-default)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <option value="LIVE_PAPER">LIVE_PAPER</option>
+              <option value="REPLAY_SANDBOX">REPLAY_SANDBOX</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5 text-xs">
+            <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+              CIDR Allowlist (optional)
             </label>
             <input
               value={ipAllowlist}
               onChange={(e) => setIpAllowlist(e.target.value)}
-              placeholder="203.0.113.10/32, 10.0.0.0/8"
-              className="h-9 w-full rounded-md border border-[#1E2736] bg-[#0A0F17] px-3 mono text-[#EAECEF] placeholder-[#5D687B] focus:border-[#3B82F6] focus:outline-none"
+              placeholder="203.0.113.10/32"
+              className="h-9 w-full rounded-xl border px-3 mono text-xs focus:outline-none"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-default)',
+                color: 'var(--text-primary)',
+              }}
             />
           </div>
-          <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-[#8B96A8]">
-              Rate Limit (req/min)
+
+          <div className="space-y-1.5 text-xs">
+            <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+              Rate Limit / Min
             </label>
             <input
               type="number"
               min={10}
-              max={6000}
-              value={rateLimitPerMin}
-              onChange={(e) => setRateLimitPerMin(Number(e.target.value) || 120)}
-              className="h-9 w-full rounded-md border border-[#1E2736] bg-[#0A0F17] px-3 mono text-[#EAECEF] focus:border-[#3B82F6] focus:outline-none"
+              value={rateLimit}
+              onChange={(e) => setRateLimit(e.target.value)}
+              className="h-9 w-full rounded-xl border px-3 mono text-xs focus:outline-none"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-default)',
+                color: 'var(--text-primary)',
+              }}
             />
           </div>
         </div>
 
-        {/* RBAC Scope Matrix */}
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-3">
           {SCOPE_GROUPS.map((g) => (
-            <div key={g.group} className="rounded-lg border border-[#1E2736] bg-[#0A0F17] p-3">
-              <div className="mb-2 text-[10px] font-bold uppercase tracking-wider text-[#5D687B]">
-                {g.group} Scopes
+            <div
+              key={g.group}
+              className="space-y-2 rounded-xl border p-3.5"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)',
+              }}
+            >
+              <div
+                className="text-[11px] font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {g.group}
               </div>
-              <div className="space-y-1.5">
-                {g.items.map((item) => {
-                  const active = scopes.includes(item.id);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => toggle(scopes, item.id, setScopes)}
-                      className={`flex w-full items-start gap-2 rounded-md border p-2 text-left transition-colors ${
-                        active
-                          ? 'border-[#3B82F6]/60 bg-[#3B82F6]/10'
-                          : 'border-[#1E2736] bg-[#0E131B] hover:border-[#2C384E]'
-                      }`}
-                    >
-                      <span
-                        className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
-                          active
-                            ? 'border-[#3B82F6] bg-[#3B82F6] text-white'
-                            : 'border-[#2C384E]'
-                        }`}
-                      >
-                        {active && <Check className="h-2.5 w-2.5" />}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="mono text-[11px] font-semibold text-[#EAECEF]">
-                          {item.id}
-                        </div>
-                        <div className="text-[10.5px] text-[#8B96A8]">{item.desc}</div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              {g.items.map((item) => (
+                <label key={item.id} className="flex cursor-pointer items-start gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={scopes.includes(item.id)}
+                    onChange={() => toggle(scopes, item.id, setScopes)}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="mono font-semibold" style={{ color: 'var(--primary)' }}>
+                      {item.id}
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {item.desc}
+                    </div>
+                  </div>
+                </label>
+              ))}
             </div>
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-medium text-[#8B96A8]">Allowed Segments:</span>
-            {SEGMENT_OPTIONS.map((seg) => {
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+              Allowed Segments:
+            </span>
+            {SEGMENTS.map((seg) => {
               const active = segments.includes(seg);
               return (
                 <button
                   key={seg}
                   type="button"
                   onClick={() => toggle(segments, seg, setSegments)}
-                  className={`rounded-md border px-2.5 py-1 mono text-[11px] font-semibold transition-colors ${
-                    active
-                      ? 'border-[#00C896]/50 bg-[#00C896]/15 text-[#00C896]'
-                      : 'border-[#1E2736] bg-[#0A0F17] text-[#8B96A8]'
-                  }`}
+                  className="rounded-full px-3 py-1 mono text-[11px] font-semibold transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--filter-active-bg)' : 'var(--bg-card)',
+                    color: active ? 'var(--filter-active-text)' : 'var(--text-heading)',
+                  }}
                 >
                   {seg}
                 </button>
@@ -317,110 +386,125 @@ export function ApiKeysPage({ env, onUseKey }: ApiKeysPageProps) {
 
           <button
             type="submit"
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#3B82F6] px-4 py-2 font-semibold text-white transition-colors hover:bg-[#2563EB] disabled:opacity-50"
+            disabled={loading || !name.trim() || scopes.length === 0 || segments.length === 0}
+            className="inline-flex h-10 items-center gap-2 rounded-full px-5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            style={{ backgroundColor: 'var(--primary-cta)' }}
           >
-            <Plus className="h-4 w-4" />
+            <KeyRound className="h-3.5 w-3.5" />
             {loading ? 'Generating...' : 'Generate Scoped Key'}
           </button>
         </div>
       </form>
 
-      {/* Kite-Style App Cards */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {keys.map((k) => {
-          const isActive = k.status === 'ACTIVE';
-          return (
-            <div
-              key={k.id}
-              className={`dev-card rounded-xl p-4 text-xs ${!isActive ? 'opacity-65' : ''}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#1E2736] bg-[#141B26]">
-                    <KeyRound className={`h-4 w-4 ${isActive ? 'text-[#F5B700]' : 'text-[#5D687B]'}`} />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold text-[#EAECEF]">{k.name}</span>
+      {/* Keys Table */}
+      <div
+        className="overflow-hidden rounded-2xl border"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-default)',
+        }}
+      >
+        {keys.length === 0 ? (
+          <div className="p-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+            No API keys issued yet. Create your first scoped app key above.
+          </div>
+        ) : (
+          <div className="table-wrapper" role="region" aria-label="API keys" tabIndex={0}>
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr>
+                  {['App', 'Prefix', 'Environment', 'Scopes', 'Rate', 'Status', 'Last Used', 'Actions'].map((h) => (
+                    <th
+                      key={h}
+                      className="border-b px-4 py-2.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                      style={{
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                {keys.map((k) => (
+                  <tr key={k.id}>
+                    <td className="px-4 py-3 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {k.name}
+                    </td>
+                    <td className="px-4 py-3 mono" style={{ color: 'var(--text-heading)' }}>
+                      {k.key_prefix}…
+                    </td>
+                    <td className="px-4 py-3 mono text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      {k.environment}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1">
+                        {k.scopes.map((s) => (
+                          <span key={s} className="inline-code text-[10px]">
+                            {s}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 mono" style={{ color: 'var(--text-secondary)' }}>
+                      {k.rate_limit_per_min}/m
+                    </td>
+                    <td className="px-4 py-3">
                       <span
-                        className={`rounded px-1.5 py-0.5 mono text-[10px] font-bold ${
-                          k.environment === 'REPLAY_SANDBOX'
-                            ? 'bg-[#F5B700]/15 text-[#F5B700]'
-                            : 'bg-[#00C896]/15 text-[#00C896]'
-                        }`}
+                        className="rounded-md px-2 py-0.5 mono text-[10px] font-bold"
+                        style={{
+                          backgroundColor:
+                            k.status === 'ACTIVE'
+                              ? 'var(--bg-callout-success)'
+                              : 'var(--bg-callout-danger)',
+                          color:
+                            k.status === 'ACTIVE'
+                              ? 'var(--text-callout-success)'
+                              : 'var(--text-callout-danger)',
+                        }}
                       >
-                        {k.environment}
+                        {k.status}
                       </span>
-                    </div>
-                    <div className="mt-0.5 mono text-[11px] text-[#8B96A8]">
-                      {k.key_prefix}•••••••••• · {k.rate_limit_per_min}/min
-                    </div>
-                  </div>
-                </div>
-
-                <span
-                  className={`rounded-full px-2 py-0.5 mono text-[10px] font-bold ${
-                    isActive
-                      ? 'bg-[#00C896]/15 text-[#00C896]'
-                      : 'bg-[#F23645]/15 text-[#F87171]'
-                  }`}
-                >
-                  {k.status}
-                </span>
-              </div>
-
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {(k.scopes ?? []).map((s) => (
-                  <span
-                    key={s}
-                    className="rounded border border-[#1E2736] bg-[#0A0F17] px-2 py-0.5 mono text-[10.5px] text-[#60A5FA]"
-                  >
-                    {s}
-                  </span>
+                    </td>
+                    <td className="px-4 py-3 mono" style={{ color: 'var(--text-muted)' }}>
+                      {formatRelativeTime(k.last_used_at)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          title="Rotate secret"
+                          onClick={() => void handleRotate(k.id)}
+                          className="rounded-lg border p-1.5 hover:opacity-75"
+                          style={{
+                            borderColor: 'var(--border-default)',
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                        {k.status === 'ACTIVE' && (
+                          <button
+                            type="button"
+                            title="Revoke key"
+                            onClick={() => void handleRevoke(k.id)}
+                            className="rounded-lg border p-1.5 hover:opacity-75"
+                            style={{
+                              borderColor: 'var(--border-default)',
+                              color: 'var(--text-callout-danger)',
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
                 ))}
-                {(k.ip_allowlist ?? []).map((ip) => (
-                  <span
-                    key={ip}
-                    className="rounded border border-[#F5B700]/30 bg-[#F5B700]/10 px-2 py-0.5 mono text-[10.5px] text-[#F5B700]"
-                  >
-                    IP {ip}
-                  </span>
-                ))}
-              </div>
-
-              <div className="mt-4 flex items-center justify-between border-t border-[#1E2736] pt-3">
-                <span className="mono text-[10.5px] text-[#5D687B]">
-                  Last used: {formatRelativeTime(k.last_used_at)} · Created {formatRelativeTime(k.created_at)}
-                </span>
-                {isActive && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleRotate(k.id)}
-                      className="inline-flex items-center gap-1 rounded border border-[#1E2736] bg-[#141B26] px-2.5 py-1 text-[11px] font-medium text-[#EAECEF] hover:border-[#F5B700]/60 hover:text-[#F5B700]"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      Rotate
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleRevoke(k.id)}
-                      className="inline-flex items-center gap-1 rounded border border-[#1E2736] bg-[#141B26] px-2.5 py-1 text-[11px] font-medium text-[#8B96A8] hover:border-[#F23645]/60 hover:text-[#F87171]"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      Revoke
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
-
-        {keys.length === 0 && (
-          <div className="dev-card col-span-full rounded-xl p-10 text-center text-xs text-[#8B96A8]">
-            No API keys found yet. Paste your Session Bearer JWT in the top header (or Credentials Vault) and generate your first scoped key above.
+              </tbody>
+            </table>
           </div>
         )}
       </div>

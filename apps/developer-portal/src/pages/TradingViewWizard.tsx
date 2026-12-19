@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Play, Plus, Radio, RefreshCw, Zap } from 'lucide-react';
-import { CodeBlock } from '../components/CodeBlock';
+import { Check, Copy, Play, Plus, RefreshCw, Zap } from 'lucide-react';
+import { CoinbaseCodeBlock } from '../components/CoinbaseCodeBlock';
 import { devFetch, formatRelativeTime } from '../lib/api';
 import type {
   CreatedInboundWebhookResponse,
@@ -14,7 +14,6 @@ export function TradingViewWizard() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Create form
   const [accountId, setAccountId] = useState('');
   const [name, setName] = useState('TradingView Alert Bridge');
   const [allowedSegments, setAllowedSegments] = useState<string[]>(['EQUITY', 'FNO', 'CRYPTO']);
@@ -23,7 +22,6 @@ export function TradingViewWizard() {
   const [latestCreated, setLatestCreated] = useState<CreatedInboundWebhookResponse | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  // Alert JSON builder
   const [symbol, setSymbol] = useState('{{ticker}}');
   const [segment, setSegment] = useState<'EQUITY' | 'FNO' | 'CRYPTO'>('CRYPTO');
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY');
@@ -31,7 +29,6 @@ export function TradingViewWizard() {
   const [orderType, setOrderType] = useState<'MARKET' | 'LIMIT'>('MARKET');
   const [productType, setProductType] = useState<'MIS' | 'CNC' | 'NRML'>('MIS');
 
-  // Fire test signal
   const [testUrl, setTestUrl] = useState('');
   const [testSymbol, setTestSymbol] = useState('BINANCE:BTCUSDT');
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -174,25 +171,29 @@ if ta.crossunder(fast, slow)
   };
 
   return (
-    <div className="mx-auto max-w-[1380px] space-y-6 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E2736] pb-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#F5B700]">
-            <Radio className="h-3.5 w-3.5" />
-            TradingView &amp; External Alerts
+    <div className="mx-auto max-w-[1180px] space-y-6 px-6 py-8">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b pb-5" style={{ borderColor: 'var(--border-hairline)' }}>
+        <div className="space-y-1">
+          <div className="text-xs font-semibold" style={{ color: 'var(--primary)' }}>
+            DEV PORTAL · TRADINGVIEW
           </div>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#EAECEF]">
+          <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             TradingView Webhook Bridge
           </h1>
-          <p className="mt-1 text-xs text-[#8B96A8]">
-            Route TradingView PineScript alerts directly into Erandil&apos;s order queue via{' '}
-            <span className="mono text-[#EAECEF]">POST /api/v1/webhooks/inbound/&#123;token&#125;</span>.
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Route PineScript alerts straight into Erandil via{' '}
+            <span className="inline-code">POST /api/v1/webhooks/inbound/&#123;token&#125;</span>.
           </p>
         </div>
         <button
           type="button"
           onClick={() => void loadData()}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#1E2736] bg-[#141B26] px-3 py-1.5 text-xs font-medium text-[#EAECEF] hover:border-[#3B82F6]/60"
+          className="inline-flex h-9 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-default)',
+            color: 'var(--text-primary)',
+          }}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           Refresh
@@ -200,57 +201,91 @@ if ta.crossunder(fast, slow)
       </div>
 
       {error && (
-        <div className="rounded-lg border border-[#F23645]/40 bg-[#F23645]/10 px-4 py-2.5 text-xs text-[#F87171]">
+        <div
+          className="rounded-2xl border px-4 py-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-callout-danger)',
+            borderColor: 'var(--border-callout-danger)',
+            color: 'var(--text-callout-danger)',
+          }}
+        >
           {error}
         </div>
       )}
 
-      {/* Trigger URL preview always visible */}
-      <div className="dev-card flex flex-wrap items-center justify-between gap-3 border-[#F5B700]/30 bg-[#12161E] px-4 py-3">
+      {/* Trigger URL Banner */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-3.5"
+        style={{
+          backgroundColor: 'var(--bg-callout-info)',
+          borderColor: 'var(--border-callout-info)',
+        }}
+      >
         <div className="min-w-0">
-          <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#F5B700]">
-            {latestCreated ? 'Active Trigger URL (save now — shown once)' : 'Inbound Trigger Endpoint Format'}
+          <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--text-callout-info)' }}>
+            {latestCreated ? 'Active Trigger URL (shown once)' : 'Inbound Trigger Endpoint Format'}
           </div>
-          <div className="mt-0.5 truncate mono text-xs text-[#EAECEF]">
+          <div className="mt-0.5 truncate mono text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
             POST {displayTriggerUrl}
           </div>
         </div>
         <button
           type="button"
           onClick={() => void copyTriggerUrl()}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#1E2736] bg-[#141B26] px-3 py-1.5 text-xs font-medium text-[#EAECEF] hover:border-[#F5B700]/60"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold text-white"
+          style={{ backgroundColor: 'var(--primary-cta)' }}
         >
-          {copiedUrl ? <Check className="h-3.5 w-3.5 text-[#00C896]" /> : <Copy className="h-3.5 w-3.5" />}
-          {copiedUrl ? 'Copied' : 'Copy Full URL'}
+          {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          {copiedUrl ? 'Copied' : 'Copy URL'}
         </button>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* Left: Create Token + Active Tokens */}
         <div className="min-w-0 space-y-5">
-          <form onSubmit={(e) => void handleCreate(e)} className="dev-card space-y-4 p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#EAECEF]">
-              <Plus className="h-4 w-4 text-[#3B82F6]" />
+          <form
+            onSubmit={(e) => void handleCreate(e)}
+            className="space-y-4 rounded-2xl border p-5"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-default)',
+            }}
+          >
+            <div className="flex items-center gap-2 text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+              <Plus className="h-4 w-4" style={{ color: 'var(--primary)' }} />
               Generate Inbound Webhook Token
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2 text-xs">
               <div className="space-y-1">
-                <label className="font-medium text-[#8B96A8]">Bridge Name</label>
+                <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+                  Bridge Name
+                </label>
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   required
-                  className="h-9 w-full rounded-md border border-[#1E2736] bg-[#080B10] px-3 text-[#EAECEF] focus:border-[#3B82F6] focus:outline-none"
+                  className="h-9 w-full min-w-0 rounded-xl border px-3 focus:outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
                 />
               </div>
               <div className="space-y-1">
-                <label className="font-medium text-[#8B96A8]">Target Account</label>
+                <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+                  Target Account
+                </label>
                 {accounts.length > 0 ? (
                   <select
                     value={accountId}
                     onChange={(e) => setAccountId(e.target.value)}
-                    className="h-9 w-full rounded-md border border-[#1E2736] bg-[#080B10] px-2.5 mono text-[11px] text-[#EAECEF] focus:border-[#3B82F6] focus:outline-none"
+                    className="h-9 w-full min-w-0 rounded-xl border px-2.5 mono text-[11px] focus:outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-default)',
+                      color: 'var(--text-primary)',
+                    }}
                   >
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -264,7 +299,12 @@ if ta.crossunder(fast, slow)
                     onChange={(e) => setAccountId(e.target.value)}
                     placeholder="Account UUID"
                     required
-                    className="h-9 w-full rounded-md border border-[#1E2736] bg-[#080B10] px-3 mono text-[11px] text-[#EAECEF] focus:border-[#3B82F6] focus:outline-none"
+                    className="h-9 w-full min-w-0 rounded-xl border px-3 mono text-[11px] focus:outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-default)',
+                      color: 'var(--text-primary)',
+                    }}
                   />
                 )}
               </div>
@@ -272,32 +312,44 @@ if ta.crossunder(fast, slow)
 
             <div className="grid gap-3 sm:grid-cols-2 text-xs">
               <div className="space-y-1">
-                <label className="font-medium text-[#8B96A8]">Allowed Segments</label>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {(['EQUITY', 'FNO', 'CRYPTO'] as const).map((seg) => (
-                    <button
-                      key={seg}
-                      type="button"
-                      onClick={() => toggleSeg(seg)}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
-                        allowedSegments.includes(seg)
-                          ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#93C5FD]'
-                          : 'border-[#1E2736] bg-[#080B10] text-[#8B96A8]'
-                      }`}
-                    >
-                      {seg}
-                    </button>
-                  ))}
+                <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+                  Allowed Segments
+                </label>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {(['EQUITY', 'FNO', 'CRYPTO'] as const).map((seg) => {
+                    const active = allowedSegments.includes(seg);
+                    return (
+                      <button
+                        key={seg}
+                        type="button"
+                        onClick={() => toggleSeg(seg)}
+                        className="rounded-full px-3 py-1 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: active ? 'var(--filter-active-bg)' : 'var(--bg-card)',
+                          color: active ? 'var(--filter-active-text)' : 'var(--text-heading)',
+                        }}
+                      >
+                        {seg}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
               <div className="space-y-1">
-                <label className="font-medium text-[#8B96A8]">Max Order Notional</label>
+                <label className="font-semibold" style={{ color: 'var(--text-heading)' }}>
+                  Max Order Notional
+                </label>
                 <input
                   value={maxNotional}
                   onChange={(e) => setMaxNotional(e.target.value)}
                   type="number"
                   min={1}
-                  className="h-9 w-full rounded-md border border-[#1E2736] bg-[#080B10] px-3 mono text-[#EAECEF] focus:border-[#3B82F6] focus:outline-none"
+                  className="h-9 w-full min-w-0 rounded-xl border px-3 mono focus:outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
                 />
               </div>
             </div>
@@ -305,48 +357,58 @@ if ta.crossunder(fast, slow)
             <button
               type="submit"
               disabled={creating || !accountId.trim()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[#3B82F6] px-4 text-xs font-semibold text-white hover:bg-[#2563EB] disabled:opacity-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full px-5 text-xs font-semibold text-white disabled:opacity-50"
+              style={{ backgroundColor: 'var(--primary-cta)' }}
             >
               <Zap className="h-3.5 w-3.5" />
               {creating ? 'Generating...' : 'Generate Trigger URL'}
             </button>
           </form>
 
-          {/* Existing Inbound Tokens */}
-          <div className="dev-card overflow-hidden">
-            <div className="border-b border-[#1E2736] px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#8B96A8]">
+          {/* Existing Tokens */}
+          <div
+            className="overflow-hidden rounded-2xl border"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-default)',
+            }}
+          >
+            <div
+              className="border-b px-4 py-3 text-xs font-semibold uppercase tracking-wider"
+              style={{
+                borderColor: 'var(--border-hairline)',
+                backgroundColor: 'var(--bg-subtle)',
+                color: 'var(--text-muted)',
+              }}
+            >
               Active Inbound Bridges ({tokens.length})
             </div>
             {tokens.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[#8B96A8]">
+              <div className="p-6 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
                 No inbound webhook tokens minted yet.
               </div>
             ) : (
-              <div className="divide-y divide-[#1E2736]">
+              <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
                 {tokens.map((t) => (
                   <div key={t.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-[#EAECEF]">{t.name}</span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                            t.is_active
-                              ? 'bg-[#00C896]/15 text-[#00C896]'
-                              : 'bg-[#F23645]/15 text-[#F87171]'
-                          }`}
-                        >
-                          {t.is_active ? 'LIVE' : 'OFF'}
-                        </span>
+                      <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {t.name}
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 mono text-[10.5px] text-[#8B96A8]">
-                        <span>{t.allowed_segments.join(', ')}</span>
-                        <span>·</span>
-                        <span>Max {t.max_order_notional.toLocaleString()}</span>
-                        <span>·</span>
-                        <span>Last: {formatRelativeTime(t.last_triggered_at)}</span>
+                      <div className="mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {t.allowed_segments.join(', ')} · Max {t.max_order_notional.toLocaleString()} ·{' '}
+                        {formatRelativeTime(t.last_triggered_at)}
                       </div>
                     </div>
-                    <span className="shrink-0 mono text-[10px] text-[#5D687B]">{t.id.slice(0, 8)}</span>
+                    <span
+                      className="shrink-0 rounded-md px-2 py-0.5 mono text-[10px] font-bold"
+                      style={{
+                        backgroundColor: 'var(--bg-callout-success)',
+                        color: 'var(--text-callout-success)',
+                      }}
+                    >
+                      {t.is_active ? 'LIVE' : 'OFF'}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -354,56 +416,105 @@ if ta.crossunder(fast, slow)
           </div>
 
           {/* Fire Test Signal */}
-          <div className="dev-card space-y-3 p-5 text-xs">
-            <div className="font-semibold text-[#EAECEF]">Fire Test Signal</div>
+          <div
+            className="space-y-3 rounded-2xl border p-5 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-default)',
+            }}
+          >
+            <div className="font-bold" style={{ color: 'var(--text-primary)' }}>
+              Fire Test Signal
+            </div>
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,160px)]">
               <input
                 value={testUrl}
                 onChange={(e) => setTestUrl(e.target.value)}
                 placeholder="/api/v1/webhooks/inbound/er_wh_..."
-                className="h-9 w-full min-w-0 rounded-md border border-[#1E2736] bg-[#080B10] px-3 mono text-[11px] text-[#EAECEF] placeholder-[#5D687B] focus:border-[#3B82F6] focus:outline-none"
+                className="h-9 w-full min-w-0 rounded-xl border px-3 mono text-[11px] focus:outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
               />
               <input
                 value={testSymbol}
                 onChange={(e) => setTestSymbol(e.target.value)}
-                placeholder="BINANCE:BTCUSDT"
-                className="h-9 w-full min-w-0 rounded-md border border-[#1E2736] bg-[#080B10] px-3 mono text-[11px] text-[#EAECEF] focus:border-[#3B82F6] focus:outline-none"
+                className="h-9 w-full min-w-0 rounded-xl border px-3 mono text-[11px] focus:outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
               />
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 disabled={testing}
                 onClick={() => void handleFireTest()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#00C896]/50 bg-[#00C896]/15 px-3 font-semibold text-[#00C896] hover:bg-[#00C896]/25 disabled:opacity-50"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full px-4 font-semibold text-white disabled:opacity-50"
+                style={{ backgroundColor: 'var(--api-post)' }}
               >
-                <Play className="h-3.5 w-3.5" />
+                <Play className="h-3 w-3 fill-current" />
                 {testing ? 'Sending...' : 'Fire Test Signal'}
               </button>
-              {testResult && <span className="truncate mono text-[11px] text-[#EAECEF]">{testResult}</span>}
+              {testResult && (
+                <span className="min-w-0 truncate mono text-[11px]" style={{ color: 'var(--text-heading)' }}>
+                  {testResult}
+                </span>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Right: JSON Builder + PineScript v5 */}
+        {/* Right: JSON Builder + PineScript */}
         <div className="min-w-0 space-y-5">
-          <div className="dev-card space-y-4 p-5 text-xs">
-            <div className="text-sm font-semibold text-[#EAECEF]">Alert Message Builder</div>
+          <div
+            className="space-y-4 rounded-2xl border p-5 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-default)',
+            }}
+          >
+            <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+              Alert Message Builder
+            </div>
             <div className="grid gap-3 sm:grid-cols-3">
+              {[
+                { label: 'Symbol', value: symbol, onChange: setSymbol, type: 'input' as const },
+                { label: 'Quantity', value: qty, onChange: setQty, type: 'input' as const },
+              ].map((f) => (
+                <div key={f.label} className="space-y-1">
+                  <label className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                    {f.label}
+                  </label>
+                  <input
+                    value={f.value}
+                    onChange={(e) => f.onChange(e.target.value)}
+                    className="h-8 w-full min-w-0 rounded-xl border px-2.5 mono text-[11px]"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-default)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+              ))}
               <div className="space-y-1">
-                <label className="text-[#8B96A8]">Symbol</label>
-                <input
-                  value={symbol}
-                  onChange={(e) => setSymbol(e.target.value)}
-                  className="h-8 w-full rounded border border-[#1E2736] bg-[#080B10] px-2.5 mono text-[11px] text-[#EAECEF]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[#8B96A8]">Segment</label>
+                <label className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                  Segment
+                </label>
                 <select
                   value={segment}
                   onChange={(e) => setSegment(e.target.value as 'EQUITY' | 'FNO' | 'CRYPTO')}
-                  className="h-8 w-full rounded border border-[#1E2736] bg-[#080B10] px-2 mono text-[11px] text-[#EAECEF]"
+                  className="h-8 w-full min-w-0 rounded-xl border px-2 mono text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
                 >
                   <option value="CRYPTO">CRYPTO</option>
                   <option value="EQUITY">EQUITY</option>
@@ -411,41 +522,54 @@ if ta.crossunder(fast, slow)
                 </select>
               </div>
               <div className="space-y-1">
-                <label className="text-[#8B96A8]">Side</label>
+                <label className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                  Side
+                </label>
                 <select
                   value={side}
                   onChange={(e) => setSide(e.target.value as 'BUY' | 'SELL')}
-                  className="h-8 w-full rounded border border-[#1E2736] bg-[#080B10] px-2 mono text-[11px] text-[#EAECEF]"
+                  className="h-8 w-full min-w-0 rounded-xl border px-2 mono text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
                 >
                   <option value="BUY">BUY</option>
                   <option value="SELL">SELL</option>
                 </select>
               </div>
               <div className="space-y-1">
-                <label className="text-[#8B96A8]">Quantity</label>
-                <input
-                  value={qty}
-                  onChange={(e) => setQty(e.target.value)}
-                  className="h-8 w-full rounded border border-[#1E2736] bg-[#080B10] px-2.5 mono text-[11px] text-[#EAECEF]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[#8B96A8]">Order Type</label>
+                <label className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                  Order Type
+                </label>
                 <select
                   value={orderType}
                   onChange={(e) => setOrderType(e.target.value as 'MARKET' | 'LIMIT')}
-                  className="h-8 w-full rounded border border-[#1E2736] bg-[#080B10] px-2 mono text-[11px] text-[#EAECEF]"
+                  className="h-8 w-full min-w-0 rounded-xl border px-2 mono text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
                 >
                   <option value="MARKET">MARKET</option>
                   <option value="LIMIT">LIMIT</option>
                 </select>
               </div>
               <div className="space-y-1">
-                <label className="text-[#8B96A8]">Product Type</label>
+                <label className="font-medium" style={{ color: 'var(--text-muted)' }}>
+                  Product Type
+                </label>
                 <select
                   value={productType}
                   onChange={(e) => setProductType(e.target.value as 'MIS' | 'CNC' | 'NRML')}
-                  className="h-8 w-full rounded border border-[#1E2736] bg-[#080B10] px-2 mono text-[11px] text-[#EAECEF]"
+                  className="h-8 w-full min-w-0 rounded-xl border px-2 mono text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
                 >
                   <option value="MIS">MIS</option>
                   <option value="CNC">CNC</option>
@@ -454,15 +578,10 @@ if ta.crossunder(fast, slow)
               </div>
             </div>
 
-            <CodeBlock title="TradingView Alert JSON Payload" language="json" code={alertJsonString} />
+            <CoinbaseCodeBlock title="TradingView Alert JSON Payload" language="json" code={alertJsonString} compact />
           </div>
 
-          <CodeBlock
-            title="PineScript v5 Strategy Template"
-            language="pinescript"
-            code={pineSnippet}
-            showLineNumbers
-          />
+          <CoinbaseCodeBlock title="PineScript v5 Strategy Template" language="pinescript" code={pineSnippet} compact />
         </div>
       </div>
     </div>

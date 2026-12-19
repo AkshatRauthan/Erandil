@@ -1,16 +1,21 @@
 export type PortalEnvironment = 'LIVE_PAPER' | 'REPLAY_SANDBOX';
 export type SampleLanguage = 'curl' | 'python' | 'typescript';
+export type PortalTheme = 'light' | 'dark';
 
 export type PortalRoute =
+  | 'home'
+  | 'docs'
+  | 'explorer'
+  | 'sdks'
+  | 'recipes'
+  | 'changelogs'
   | 'overview'
   | 'keys'
-  | 'explorer'
   | 'streams'
   | 'webhooks'
   | 'tradingview'
   | 'strategies'
   | 'queue'
-  | 'sdks'
   | 'reference';
 
 export interface ApiKeyDto {

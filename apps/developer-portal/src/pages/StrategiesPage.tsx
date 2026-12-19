@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bot,
   OctagonAlert,
   Pause,
   Play,
@@ -18,12 +17,10 @@ export function StrategiesPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Logs drawer
   const [logsTarget, setLogsTarget] = useState<StrategyDeploymentDto | null>(null);
   const [logs, setLogs] = useState<StrategyLogDto[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
 
-  // Kill-all confirmation modal
   const killDialogRef = useRef<HTMLDialogElement | null>(null);
   const [killingAll, setKillingAll] = useState(false);
 
@@ -91,26 +88,29 @@ export function StrategiesPage() {
   const totalPnl = deployments.reduce((acc, d) => acc + d.total_realized_pnl, 0);
 
   return (
-    <div className="mx-auto max-w-[1380px] space-y-6 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E2736] pb-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#00C896]">
-            <Bot className="h-3.5 w-3.5" />
-            StrategyRunner Engine
+    <div className="mx-auto max-w-[1180px] space-y-6 px-6 py-8">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b pb-5" style={{ borderColor: 'var(--border-hairline)' }}>
+        <div className="space-y-1">
+          <div className="text-xs font-semibold" style={{ color: 'var(--primary)' }}>
+            DEV PORTAL · STRATEGY RUNNER
           </div>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#EAECEF]">
+          <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Deployed Algorithms
           </h1>
-          <p className="mt-1 text-xs text-[#8B96A8]">
-            Monitor live bar evaluations, realized PnL, risk caps, and execution logs across all
-            automated deployments.
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Monitor live bar evaluations, realized PnL, risk caps, and execution logs.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => void loadDeployments()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E2736] bg-[#141B26] px-3 py-1.5 text-xs font-medium text-[#EAECEF] hover:border-[#3B82F6]/60"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-default)',
+              color: 'var(--text-primary)',
+            }}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -118,7 +118,12 @@ export function StrategiesPage() {
           <button
             type="button"
             onClick={() => killDialogRef.current?.showModal()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#F23645]/60 bg-[#F23645]/15 px-3 py-1.5 text-xs font-bold text-[#F87171] hover:bg-[#F23645]/25"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-bold"
+            style={{
+              backgroundColor: 'var(--bg-callout-danger)',
+              borderColor: 'var(--border-callout-danger)',
+              color: 'var(--text-callout-danger)',
+            }}
           >
             <OctagonAlert className="h-3.5 w-3.5" />
             KILL ALL ALGOS
@@ -126,133 +131,139 @@ export function StrategiesPage() {
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="dev-card p-4">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8B96A8]">
-            Total Deployments
-          </div>
-          <div className="mt-1 mono text-2xl font-bold text-[#EAECEF]">{deployments.length}</div>
-        </div>
-        <div className="dev-card p-4">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8B96A8]">
-            Active / Running
-          </div>
-          <div className="mt-1 mono text-2xl font-bold text-[#00C896]">{runningCount}</div>
-        </div>
-        <div className="dev-card p-4">
-          <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8B96A8]">
-            Aggregate Realized PnL
-          </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        {[
+          { label: 'Total Deployments', value: String(deployments.length), color: 'var(--text-primary)' },
+          { label: 'Active / Running', value: String(runningCount), color: '#16a34a' },
+          {
+            label: 'Aggregate Realized PnL',
+            value: `${totalPnl >= 0 ? '+' : ''}${totalPnl.toFixed(2)}`,
+            color: totalPnl >= 0 ? '#16a34a' : '#dc2626',
+          },
+        ].map((k) => (
           <div
-            className={`mt-1 mono text-2xl font-bold ${
-              totalPnl >= 0 ? 'text-[#00C896]' : 'text-[#F87171]'
-            }`}
+            key={k.label}
+            className="rounded-2xl border p-5"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderColor: 'var(--border-hairline)',
+            }}
           >
-            {totalPnl >= 0 ? '+' : ''}
-            {totalPnl.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+              {k.label}
+            </div>
+            <div className="mt-1.5 mono text-2xl font-bold" style={{ color: k.color }}>
+              {k.value}
+            </div>
           </div>
-        </div>
+        ))}
       </div>
 
       {error && (
-        <div className="rounded-lg border border-[#F23645]/40 bg-[#F23645]/10 px-4 py-2.5 text-xs text-[#F87171]">
+        <div
+          className="rounded-2xl border px-4 py-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-callout-danger)',
+            borderColor: 'var(--border-callout-danger)',
+            color: 'var(--text-callout-danger)',
+          }}
+        >
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-lg border border-[#00C896]/40 bg-[#00C896]/10 px-4 py-2.5 text-xs text-[#00C896]">
+        <div
+          className="rounded-2xl border px-4 py-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-callout-success)',
+            borderColor: 'var(--border-callout-success)',
+            color: 'var(--text-callout-success)',
+          }}
+        >
           {notice}
         </div>
       )}
 
-      {/* Deployments Table */}
-      <div className="dev-card overflow-hidden">
+      <div
+        className="overflow-hidden rounded-2xl border"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-default)',
+        }}
+      >
         {deployments.length === 0 ? (
-          <div className="p-10 text-center text-xs text-[#8B96A8]">
+          <div className="p-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
             No strategies deployed yet. Deploy an AST strategy via{' '}
-            <span className="mono text-[#EAECEF]">POST /api/v1/strategies/deployments</span> in the
-            API Explorer or from the Erandil terminal backtester.
+            <span className="inline-code">POST /api/v1/strategies/deployments</span> in the API
+            Reference.
           </div>
         ) : (
           <div className="table-wrapper" role="region" aria-label="Deployed algorithms" tabIndex={0}>
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-[#1E2736] bg-[#0A0F17] text-[10.5px] uppercase tracking-wider text-[#8B96A8]">
-                  <th className="px-4 py-3">Strategy</th>
-                  <th className="px-3 py-3">Instrument</th>
-                  <th className="px-3 py-3">Status</th>
-                  <th className="px-3 py-3">Daily PnL</th>
-                  <th className="px-3 py-3">Total PnL</th>
-                  <th className="px-3 py-3">Win Rate</th>
-                  <th className="px-3 py-3">Last Signal</th>
-                  <th className="px-4 py-3 text-right">Controls</th>
+                <tr>
+                  {['Strategy', 'Instrument', 'Status', 'Daily PnL', 'Total PnL', 'Win Rate', 'Last Signal', 'Controls'].map((h) => (
+                    <th
+                      key={h}
+                      className="border-b px-4 py-2.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                      style={{
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {h}
+                    </th>
+                  ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1E2736]">
+              <tbody className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
                 {deployments.map((d) => {
                   const wr = d.total_trades > 0 ? (d.winning_trades / d.total_trades) * 100 : 0;
-                  const statusTone =
-                    d.status === 'RUNNING'
-                      ? 'bg-[#00C896]/15 text-[#00C896]'
-                      : d.status === 'PAUSED'
-                      ? 'bg-[#F5B700]/15 text-[#F5B700]'
-                      : 'bg-[#F23645]/15 text-[#F87171]';
                   return (
-                    <tr key={d.id} className="bg-[#0E131B] hover:bg-[#111824]">
+                    <tr key={d.id}>
+                      <td className="px-4 py-3 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {d.strategy_name}
+                      </td>
+                      <td className="px-4 py-3 mono text-[11px]">
+                        {d.instrument_key} · {d.timeframe}
+                      </td>
                       <td className="px-4 py-3">
-                        <div className="font-semibold text-[#EAECEF]">{d.strategy_name}</div>
-                        <div className="mono text-[10.5px] text-[#8B96A8]">
-                          {d.mode} · MaxLoss {d.max_daily_loss.toLocaleString()}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 mono text-[11px] text-[#EAECEF]">
-                        <div>{d.instrument_key}</div>
-                        <div className="text-[10px] text-[#8B96A8]">
-                          {d.segment} · {d.timeframe}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3">
-                        <span className={`rounded px-2 py-0.5 mono text-[10px] font-bold ${statusTone}`}>
+                        <span
+                          className="rounded-md px-2 py-0.5 mono text-[10px] font-bold"
+                          style={{
+                            backgroundColor:
+                              d.status === 'RUNNING'
+                                ? 'var(--bg-callout-success)'
+                                : d.status === 'PAUSED'
+                                ? 'var(--bg-callout-warn)'
+                                : 'var(--bg-callout-danger)',
+                            color:
+                              d.status === 'RUNNING'
+                                ? 'var(--text-callout-success)'
+                                : d.status === 'PAUSED'
+                                ? 'var(--text-callout-warn)'
+                                : 'var(--text-callout-danger)',
+                          }}
+                        >
                           {d.status}
                         </span>
                       </td>
-                      <td
-                        className={`px-3 py-3 mono text-[11px] ${
-                          d.daily_realized_pnl >= 0 ? 'text-[#00C896]' : 'text-[#F87171]'
-                        }`}
-                      >
-                        {d.daily_realized_pnl >= 0 ? '+' : ''}
-                        {d.daily_realized_pnl.toFixed(2)}
-                      </td>
-                      <td
-                        className={`px-3 py-3 mono text-[11px] ${
-                          d.total_realized_pnl >= 0 ? 'text-[#00C896]' : 'text-[#F87171]'
-                        }`}
-                      >
-                        {d.total_realized_pnl >= 0 ? '+' : ''}
-                        {d.total_realized_pnl.toFixed(2)}
-                      </td>
-                      <td className="px-3 py-3 mono text-[11px] text-[#EAECEF]">
+                      <td className="px-4 py-3 mono">{d.daily_realized_pnl.toFixed(2)}</td>
+                      <td className="px-4 py-3 mono">{d.total_realized_pnl.toFixed(2)}</td>
+                      <td className="px-4 py-3 mono">
                         {wr.toFixed(1)}% ({d.winning_trades}/{d.total_trades})
                       </td>
-                      <td className="px-3 py-3 mono text-[10.5px] text-[#8B96A8]">
-                        {d.last_signal_side ? (
-                          <span>
-                            {d.last_signal_side} · {formatRelativeTime(d.last_signal_ts)}
-                          </span>
-                        ) : (
-                          'None'
-                        )}
+                      <td className="px-4 py-3 mono text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {d.last_signal_side ? `${d.last_signal_side} · ${formatRelativeTime(d.last_signal_ts)}` : 'None'}
                       </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1">
                           {d.status !== 'RUNNING' && (
                             <button
                               type="button"
-                              title="Start / Resume"
                               onClick={() => void changeStatus(d.id, 'RUNNING')}
-                              className="rounded border border-[#1E2736] bg-[#141B26] p-1.5 text-[#00C896] hover:border-[#00C896]/50"
+                              className="rounded-lg border p-1.5"
+                              style={{ borderColor: 'var(--border-default)', color: '#16a34a' }}
                             >
                               <Play className="h-3.5 w-3.5" />
                             </button>
@@ -260,9 +271,9 @@ export function StrategiesPage() {
                           {d.status === 'RUNNING' && (
                             <button
                               type="button"
-                              title="Pause"
                               onClick={() => void changeStatus(d.id, 'PAUSED')}
-                              className="rounded border border-[#1E2736] bg-[#141B26] p-1.5 text-[#F5B700] hover:border-[#F5B700]/50"
+                              className="rounded-lg border p-1.5"
+                              style={{ borderColor: 'var(--border-default)', color: '#b45309' }}
                             >
                               <Pause className="h-3.5 w-3.5" />
                             </button>
@@ -270,18 +281,18 @@ export function StrategiesPage() {
                           {d.status !== 'KILLED' && (
                             <button
                               type="button"
-                              title="Kill"
                               onClick={() => void changeStatus(d.id, 'KILLED')}
-                              className="rounded border border-[#1E2736] bg-[#141B26] p-1.5 text-[#F87171] hover:border-[#F23645]/50"
+                              className="rounded-lg border p-1.5"
+                              style={{ borderColor: 'var(--border-default)', color: '#dc2626' }}
                             >
                               <Skull className="h-3.5 w-3.5" />
                             </button>
                           )}
                           <button
                             type="button"
-                            title="View execution logs"
                             onClick={() => void openLogs(d)}
-                            className="inline-flex items-center gap-1 rounded border border-[#1E2736] bg-[#141B26] px-2 py-1 text-[10.5px] text-[#EAECEF] hover:border-[#3B82F6]/60"
+                            className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium"
+                            style={{ borderColor: 'var(--border-default)' }}
                           >
                             <ScrollText className="h-3 w-3" />
                             Logs
@@ -297,77 +308,81 @@ export function StrategiesPage() {
         )}
       </div>
 
-      {/* Execution Logs Panel */}
       {logsTarget && (
-        <div className="dev-card overflow-hidden border-[#3B82F6]/40">
-          <div className="flex items-center justify-between border-b border-[#1E2736] bg-[#0A0F17] px-4 py-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#EAECEF]">
-              <ScrollText className="h-4 w-4 text-[#3B82F6]" />
+        <div
+          className="overflow-hidden rounded-2xl border"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--primary)',
+          }}
+        >
+          <div
+            className="flex items-center justify-between border-b px-4 py-3"
+            style={{
+              borderColor: 'var(--border-hairline)',
+              backgroundColor: 'var(--bg-subtle)',
+            }}
+          >
+            <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
               Execution Logs — {logsTarget.strategy_name} ({logsTarget.instrument_key})
             </div>
-            <button
-              type="button"
-              onClick={() => setLogsTarget(null)}
-              aria-label="Close logs"
-              className="rounded p-1 text-[#8B96A8] hover:bg-[#141B26] hover:text-[#EAECEF]"
-            >
+            <button type="button" onClick={() => setLogsTarget(null)} aria-label="Close logs">
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="max-h-72 overflow-y-auto bg-[#080B10] p-3 mono text-[11px]">
+          <div
+            className="max-h-72 overflow-y-auto p-3 mono text-xs"
+            style={{ backgroundColor: 'var(--code-bg)', color: 'var(--code-text)' }}
+          >
             {logsLoading ? (
-              <div className="text-[#8B96A8]">Loading logs...</div>
+              <div>Loading logs...</div>
             ) : logs.length === 0 ? (
-              <div className="text-[#8B96A8]">No execution logs recorded for this deployment.</div>
+              <div style={{ color: 'var(--text-muted)' }}>No execution logs recorded yet.</div>
             ) : (
-              <div className="space-y-1.5">
-                {logs.map((l) => (
-                  <div key={l.id} className="flex gap-3 border-b border-[#141B26] pb-1.5">
-                    <span className="shrink-0 text-[#5D687B]">{new Date(l.ts).toLocaleTimeString()}</span>
-                    <span
-                      className={`w-12 shrink-0 font-bold ${
-                        l.level === 'ERROR'
-                          ? 'text-[#F87171]'
-                          : l.level === 'WARN'
-                          ? 'text-[#F5B700]'
-                          : 'text-[#00C896]'
-                      }`}
-                    >
-                      {l.level}
-                    </span>
-                    <span className="text-[#D6DCE5]">{l.message}</span>
-                  </div>
-                ))}
-              </div>
+              logs.map((l) => (
+                <div key={l.id} className="flex gap-3 border-b py-1.5" style={{ borderColor: 'var(--border-hairline)' }}>
+                  <span style={{ color: 'var(--text-faint)' }}>{new Date(l.ts).toLocaleTimeString()}</span>
+                  <span className="w-12 font-bold">{l.level}</span>
+                  <span>{l.message}</span>
+                </div>
+              ))
             )}
           </div>
         </div>
       )}
 
-      {/* Emergency Kill All Dialog */}
       <dialog
         ref={killDialogRef}
         aria-labelledby="kill-all-title"
         {...({ closedby: 'any' } as Record<string, string>)}
       >
-        <div className="overflow-hidden rounded-xl border border-[#F23645]/50 bg-[#0E131B] shadow-2xl">
-          <div className="flex items-center gap-2 border-b border-[#1E2736] px-5 py-3.5">
-            <OctagonAlert className="h-4 w-4 text-[#F87171]" />
-            <h1 id="kill-all-title" className="text-sm font-bold text-[#EAECEF]">
+        <div
+          className="overflow-hidden rounded-2xl border shadow-2xl"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-callout-danger)',
+          }}
+        >
+          <div
+            className="flex items-center gap-2 border-b px-5 py-3.5"
+            style={{ borderColor: 'var(--border-hairline)' }}
+          >
+            <OctagonAlert className="h-4 w-4 text-rose-600" />
+            <h1 id="kill-all-title" className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               Confirm Emergency Kill Switch
             </h1>
           </div>
-          <div className="space-y-4 p-5 text-xs text-[#8B96A8]">
+          <div className="space-y-4 p-5 text-xs" style={{ color: 'var(--text-secondary)' }}>
             <p>
-              This immediately marks all <span className="mono text-[#EAECEF]">RUNNING</span>{' '}
-              strategy deployments as <span className="mono text-[#F87171]">KILLED</span> and stops
-              further automated order generation.
+              This immediately marks all <span className="inline-code">RUNNING</span> deployments as{' '}
+              <span className="inline-code">KILLED</span> and halts further automated orders.
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => killDialogRef.current?.close()}
-                className="rounded-md border border-[#1E2736] px-3.5 py-1.5 text-[#EAECEF] hover:bg-[#141B26]"
+                className="rounded-xl border px-3.5 py-1.5 font-medium"
+                style={{ borderColor: 'var(--border-default)' }}
               >
                 Cancel
               </button>
@@ -375,7 +390,7 @@ export function StrategiesPage() {
                 type="button"
                 disabled={killingAll}
                 onClick={() => void confirmKillAll()}
-                className="rounded-md bg-[#F23645] px-4 py-1.5 font-bold text-white hover:bg-[#DC2626] disabled:opacity-50"
+                className="rounded-xl bg-rose-600 px-4 py-1.5 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 {killingAll ? 'Halting...' : 'Kill All Algos'}
               </button>

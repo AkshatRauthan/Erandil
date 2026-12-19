@@ -1,21 +1,34 @@
-export function MethodBadge({ method }: { method: string }) {
-  const m = method.toUpperCase();
-  const styles =
-    m === 'GET'
-      ? 'bg-[#00C896]/15 text-[#00C896] border-[#00C896]/30'
-      : m === 'POST'
-        ? 'bg-[#3B82F6]/15 text-[#60A5FA] border-[#3B82F6]/30'
-        : m === 'PATCH' || m === 'PUT'
-          ? 'bg-[#F5B700]/15 text-[#F5B700] border-[#F5B700]/30'
-          : m === 'DELETE'
-            ? 'bg-[#F23645]/15 text-[#F87171] border-[#F23645]/30'
-            : 'bg-[#1E2736] text-[#8B96A8] border-[#2C384E]';
+interface MethodBadgeProps {
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  variant?: 'sidebar' | 'pill';
+}
+
+export function MethodBadge({ method, variant = 'sidebar' }: MethodBadgeProps) {
+  const isSolidPost = variant === 'sidebar' && method === 'POST';
+
+  let bg = 'var(--api-get-bg)';
+  let color = 'var(--api-get-text)';
+  if (method === 'POST') {
+    bg = isSolidPost ? 'var(--api-post)' : 'var(--api-post-soft)';
+    color = isSolidPost ? '#ffffff' : 'var(--primary)';
+  } else if (method === 'DELETE') {
+    bg = 'var(--api-del-bg)';
+    color = 'var(--api-del-text)';
+  } else if (method === 'PATCH' || method === 'PUT') {
+    bg = 'var(--api-patch-bg)';
+    color = 'var(--api-patch-text)';
+  }
 
   return (
     <span
-      className={`inline-flex w-14 shrink-0 items-center justify-center rounded border px-1.5 py-0.5 mono text-[10px] font-bold tracking-wider ${styles}`}
+      className={
+        variant === 'pill'
+          ? 'inline-flex shrink-0 items-center justify-center rounded-lg px-2 py-0.5 mono text-xs font-bold tracking-wide'
+          : 'inline-flex w-9 shrink-0 items-center justify-center rounded-md px-1 py-0.5 mono text-[9.5px] font-bold tracking-wide'
+      }
+      style={{ backgroundColor: bg, color }}
     >
-      {m}
+      {method === 'DELETE' ? 'DEL' : method}
     </span>
   );
 }

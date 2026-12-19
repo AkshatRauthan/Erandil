@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, Radio, Send, Trash2, Wifi, WifiOff } from 'lucide-react';
-import { CodeBlock } from '../components/CodeBlock';
+import { CoinbaseCodeBlock } from '../components/CoinbaseCodeBlock';
 
 interface WsFrame {
   id: number;
@@ -44,38 +44,39 @@ export function WebSocketInspectorPage({ apiKey }: { apiKey: string }) {
   }, []);
 
   const pushFrame = (dir: 'in' | 'out', raw: string) => {
-    if (dir === 'in') {
-      setMsgCount((c) => c + 1);
-      if (pausedRef.current) return;
-    }
-    const id = ++seqRef.current;
-    const ts = new Date().toISOString().slice(11, 23);
-    setFrames((prev) => [{ id, dir, ts, raw }, ...prev.slice(0, 149)]);
+    if (pausedRef.current && dir === 'in') return;
+    setMsgCount((c) => c + 1);
+    setFrames((prev) => [
+      { id: ++seqRef.current, dir, ts: new Date().toLocaleTimeString(), raw },
+      ...prev.slice(0, 149),
+    ]);
   };
 
   const connect = () => {
-    if (wsRef.current) wsRef.current.close();
+    wsRef.current?.close();
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const qs = apiKey ? `?api_key=${encodeURIComponent(apiKey)}` : '';
-    const url = `${proto}//${window.location.host}/ws/v1/stream${qs}`;
-    const ws = new WebSocket(url);
+    const qs = apiKey.trim() ? `?api_key=${encodeURIComponent(apiKey.trim())}` : '';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/v1/stream${qs}`);
     wsRef.current = ws;
 
     ws.onopen = () => {
       setConnected(true);
-      pushFrame('out', JSON.stringify({ event: 'CONNECTED', url }));
+      pushFrame('in', JSON.stringify({ event: 'socket.open', url: '/ws/v1/stream' }));
     };
     ws.onmessage = (ev) => {
-      const txt = String(ev.data);
-      if (txt.includes('"pong"') && pingSentRef.current !== null) {
+      const data = String(ev.data);
+      if (pingSentRef.current !== null && data.includes('"pong"')) {
         setRttMs(Math.round(performance.now() - pingSentRef.current));
         pingSentRef.current = null;
       }
-      pushFrame('in', txt);
+      pushFrame('in', data);
     };
     ws.onclose = () => {
       setConnected(false);
-      setActiveSubs([]);
+      pushFrame('in', JSON.stringify({ event: 'socket.close' }));
+    };
+    ws.onerror = () => {
+      pushFrame('in', JSON.stringify({ event: 'socket.error' }));
     };
   };
 
@@ -84,77 +85,102 @@ export function WebSocketInspectorPage({ apiKey }: { apiKey: string }) {
     wsRef.current = null;
   };
 
-  const sendSubscribe = (ch: string) => {
+  const sendJson = (payload: Record<string, unknown>) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-    const cmd = JSON.stringify({ op: 'subscribe', channels: [ch] });
-    wsRef.current.send(cmd);
-    pushFrame('out', cmd);
-    setActiveSubs((prev) => (prev.includes(ch) ? prev : [...prev, ch]));
+    const raw = JSON.stringify(payload);
+    wsRef.current.send(raw);
+    pushFrame('out', raw);
+  };
+
+  const subscribe = (ch: string) => {
+    const clean = ch.trim();
+    if (!clean) return;
+    sendJson({ op: 'subscribe', channels: [clean] });
+    setActiveSubs((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
   };
 
   const sendPing = () => {
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     pingSentRef.current = performance.now();
-    const cmd = JSON.stringify({ op: 'ping' });
-    wsRef.current.send(cmd);
-    pushFrame('out', cmd);
+    sendJson({ op: 'ping' });
   };
 
-  const visibleFrames = filterText.trim()
+  const filtered = filterText.trim()
     ? frames.filter((f) => f.raw.toLowerCase().includes(filterText.trim().toLowerCase()))
     : frames;
 
   return (
-    <div className="mx-auto max-w-[1440px] space-y-5 p-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-[#EAECEF]">
+    <div className="mx-auto max-w-[1180px] space-y-6 px-6 py-8">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-5" style={{ borderColor: 'var(--border-hairline)' }}>
+        <div className="space-y-1">
+          <div className="text-xs font-semibold" style={{ color: 'var(--primary)' }}>
+            DEV PORTAL · REALTIME
+          </div>
+          <h1 className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Live WebSocket Stream Inspector
           </h1>
-          <p className="mt-1 text-xs text-[#8B96A8]">
-            Multiplex real-time <span className="mono text-[#22D3EE]">/ws/v1/stream</span> frames: ticks, order updates, and strategy signals.
+          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Multiplex real-time <span className="inline-code">/ws/v1/stream</span> frames: ticks,
+            order updates, and strategy signals.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 mono text-[11px]">
+        <div className="flex flex-wrap items-center gap-2 mono text-xs">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-bold ${
-              connected
-                ? 'border-[#00C896]/40 bg-[#00C896]/10 text-[#00C896]'
-                : 'border-[#1E2736] bg-[#0E131B] text-[#8B96A8]'
-            }`}
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold"
+            style={{
+              backgroundColor: connected ? 'var(--bg-callout-success)' : 'var(--bg-card)',
+              color: connected ? 'var(--text-callout-success)' : 'var(--text-muted)',
+            }}
           >
             {connected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
             {connected ? 'CONNECTED' : 'DISCONNECTED'}
           </span>
-          <span className="rounded-md border border-[#1E2736] bg-[#0E131B] px-2.5 py-1 text-[#EAECEF]">
+          <span
+            className="rounded-full px-3 py-1"
+            style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-heading)' }}
+          >
             Frames: {msgCount}
           </span>
           {rttMs !== null && (
-            <span className="rounded-md border border-[#1E2736] bg-[#0E131B] px-2.5 py-1 text-[#22D3EE]">
+            <span
+              className="rounded-full px-3 py-1 font-semibold"
+              style={{ backgroundColor: 'var(--bg-active-nav)', color: 'var(--primary)' }}
+            >
               RTT: {rttMs} ms
             </span>
           )}
         </div>
       </div>
 
-      {/* Controls Bar */}
-      <div className="dev-card flex flex-wrap items-center justify-between gap-3 rounded-xl p-4 text-xs">
+      {/* Controls Card */}
+      <div
+        className="space-y-4 rounded-2xl border p-5"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-default)',
+        }}
+      >
         <div className="flex flex-wrap items-center gap-2">
           {!connected ? (
             <button
               type="button"
               onClick={connect}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#00C896] px-4 py-1.5 font-bold text-[#080B10] hover:opacity-90"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-xs font-semibold text-white"
+              style={{ backgroundColor: 'var(--primary-cta)' }}
             >
               <Radio className="h-3.5 w-3.5" />
-              Connect Stream
+              Connect
             </button>
           ) : (
             <button
               type="button"
               onClick={disconnect}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#F23645]/40 bg-[#F23645]/10 px-4 py-1.5 font-semibold text-[#F87171]"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border px-4 text-xs font-semibold"
+              style={{
+                borderColor: 'var(--border-callout-danger)',
+                backgroundColor: 'var(--bg-callout-danger)',
+                color: 'var(--text-callout-danger)',
+              }}
             >
               Disconnect
             </button>
@@ -163,15 +189,23 @@ export function WebSocketInspectorPage({ apiKey }: { apiKey: string }) {
             type="button"
             disabled={!connected}
             onClick={sendPing}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E2736] bg-[#141B26] px-3 py-1.5 font-medium text-[#EAECEF] disabled:opacity-40"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium disabled:opacity-40"
+            style={{
+              borderColor: 'var(--border-default)',
+              color: 'var(--text-heading)',
+            }}
           >
             <Send className="h-3.5 w-3.5" />
             Ping RTT
           </button>
           <button
             type="button"
-            onClick={() => setPaused((p) => !p)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E2736] bg-[#141B26] px-3 py-1.5 font-medium text-[#EAECEF]"
+            onClick={() => setPaused((v) => !v)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium"
+            style={{
+              borderColor: 'var(--border-default)',
+              color: 'var(--text-heading)',
+            }}
           >
             {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
             {paused ? 'Resume' : 'Pause'}
@@ -182,125 +216,129 @@ export function WebSocketInspectorPage({ apiKey }: { apiKey: string }) {
               setFrames([]);
               setMsgCount(0);
             }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1E2736] bg-[#141B26] px-3 py-1.5 text-[#8B96A8] hover:text-[#EAECEF]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium"
+            style={{
+              borderColor: 'var(--border-default)',
+              color: 'var(--text-secondary)',
+            }}
           >
             <Trash2 className="h-3.5 w-3.5" />
             Clear
           </button>
+          <input
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder="Filter frames..."
+            className="ml-auto h-9 w-48 rounded-full border px-3.5 text-xs focus:outline-none"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--text-primary)',
+            }}
+          />
         </div>
 
-        <input
-          value={filterText}
-          onChange={(e) => setFilterText(e.target.value)}
-          placeholder="Filter frames (e.g. BTCUSDT, tick)..."
-          className="h-8 w-64 rounded-md border border-[#1E2736] bg-[#0A0F17] px-3 mono text-xs text-[#EAECEF] placeholder-[#5D687B] focus:border-[#3B82F6] focus:outline-none"
-        />
-      </div>
-
-      {/* Quick Channel Subscribe Chips */}
-      <div className="dev-card space-y-3 rounded-xl p-4 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-[#8B96A8]">Subscribe channel:</span>
-          {CHANNEL_PRESETS.map((ch) => {
-            const subbed = activeSubs.includes(ch);
-            return (
-              <button
-                key={ch}
-                type="button"
-                disabled={!connected}
-                onClick={() => sendSubscribe(ch)}
-                className={`rounded-md border px-2.5 py-1 mono text-[11px] transition-colors disabled:opacity-40 ${
-                  subbed
-                    ? 'border-[#22D3EE]/50 bg-[#22D3EE]/15 text-[#22D3EE]'
-                    : 'border-[#1E2736] bg-[#0A0F17] text-[#EAECEF] hover:border-[#3B82F6]'
-                }`}
-              >
-                {ch}
-              </button>
-            );
-          })}
-        </div>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (customChannel.trim()) sendSubscribe(customChannel.trim());
-          }}
-          className="flex items-center gap-2"
-        >
           <input
             value={customChannel}
             onChange={(e) => setCustomChannel(e.target.value)}
-            placeholder="Custom channel (e.g. orders.{account_id})"
-            className="h-8 flex-1 rounded-md border border-[#1E2736] bg-[#0A0F17] px-3 mono text-xs text-[#EAECEF]"
+            className="h-8 w-56 rounded-xl border px-3 mono text-xs focus:outline-none"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-default)',
+              color: 'var(--text-primary)',
+            }}
           />
           <button
-            type="submit"
+            type="button"
             disabled={!connected}
-            className="h-8 rounded-md bg-[#3B82F6] px-3.5 font-semibold text-white disabled:opacity-40"
+            onClick={() => subscribe(customChannel)}
+            className="h-8 rounded-xl px-3 text-xs font-semibold text-white disabled:opacity-40"
+            style={{ backgroundColor: 'var(--api-post)' }}
           >
             Subscribe
           </button>
-        </form>
+          {CHANNEL_PRESETS.map((ch) => (
+            <button
+              key={ch}
+              type="button"
+              disabled={!connected}
+              onClick={() => subscribe(ch)}
+              className="rounded-full px-2.5 py-1 mono text-[10.5px] font-medium disabled:opacity-40"
+              style={{
+                backgroundColor: activeSubs.includes(ch) ? 'var(--bg-active-nav)' : 'var(--bg-card)',
+                color: activeSubs.includes(ch) ? 'var(--primary)' : 'var(--text-heading)',
+              }}
+            >
+              {ch}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* Live Frame Feed */}
-        <div className="dev-card flex max-h-[440px] flex-col overflow-hidden rounded-xl xl:col-span-8">
-          <div className="border-b border-[#1E2736] px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-[#EAECEF]">
-            Live Frame Log ({visibleFrames.length})
+      {/* Stream Log */}
+      <div
+        className="max-h-[420px] overflow-auto rounded-2xl border p-4 mono text-xs"
+        style={{
+          backgroundColor: 'var(--code-bg)',
+          borderColor: 'var(--border-default)',
+          color: 'var(--code-text)',
+        }}
+      >
+        {filtered.length === 0 ? (
+          <div className="py-12 text-center" style={{ color: 'var(--text-muted)' }}>
+            Click Connect and subscribe to a channel to inspect live frames.
           </div>
-          <div className="flex-1 divide-y divide-[#1E2736] overflow-y-auto mono text-[11px]">
-            {visibleFrames.map((f) => (
-              <div key={f.id} className="flex gap-3 px-4 py-2 hover:bg-[#141B26]/50">
-                <span className="shrink-0 text-[#5D687B]">{f.ts}</span>
+        ) : (
+          <div className="space-y-1.5">
+            {filtered.map((f) => (
+              <div
+                key={f.id}
+                className="flex gap-3 border-b pb-1.5"
+                style={{ borderColor: 'var(--border-hairline)' }}
+              >
+                <span className="shrink-0" style={{ color: 'var(--text-faint)' }}>
+                  {f.ts}
+                </span>
                 <span
-                  className={`w-8 shrink-0 font-bold ${
-                    f.dir === 'out' ? 'text-[#F5B700]' : 'text-[#00C896]'
-                  }`}
+                  className="w-8 shrink-0 font-bold"
+                  style={{ color: f.dir === 'out' ? 'var(--primary)' : '#16a34a' }}
                 >
                   {f.dir === 'out' ? 'OUT' : 'IN'}
                 </span>
-                <span className="min-w-0 flex-1 break-all text-[#D6DCE5]">{f.raw}</span>
+                <span className="min-w-0 break-all">{f.raw}</span>
               </div>
             ))}
-            {visibleFrames.length === 0 && (
-              <div className="p-10 text-center font-sans text-xs text-[#8B96A8]">
-                Click <strong>Connect Stream</strong> and subscribe to a channel chip like{' '}
-                <code className="mono text-[#22D3EE]">ticks.*</code> to watch live market frames.
-              </div>
-            )}
           </div>
-        </div>
-
-        {/* Python / TS Snippets */}
-        <div className="space-y-3 xl:col-span-4">
-          <CodeBlock
-            title="Python (erandil-py)"
-            language="python"
-            code={`import asyncio
-from erandil import ErandilStream
-
-async def on_msg(msg):
-    print(msg)
-
-stream = ErandilStream(api_key="er_live_...")
-stream.subscribe([{"op": "subscribe", "channels": ["ticks.BINANCE:BTCUSDT"]}])
-asyncio.run(stream.listen(on_msg))`}
-          />
-          <CodeBlock
-            title="TypeScript (@erandil/sdk)"
-            language="typescript"
-            code={`const ws = new WebSocket("ws://localhost:8080/ws/v1/stream?api_key=er_live_...");
-ws.onopen = () => {
-  ws.send(JSON.stringify({
-    op: "subscribe",
-    channels: ["ticks.BINANCE:BTCUSDT", "orders.*"]
-  }));
-};
-ws.onmessage = (e) => console.log(JSON.parse(e.data));`}
-          />
-        </div>
+        )}
       </div>
+
+      <CoinbaseCodeBlock
+        title="Connect from Python or TypeScript"
+        tabs={[
+          {
+            id: 'py',
+            label: 'stream.py',
+            language: 'python',
+            code: `from erandil import ErandilStream
+
+stream = ErandilStream(api_key="er_live_your_key")
+async for event in stream.subscribe(["ticks.BINANCE:BTCUSDT", "orders.*"]):
+    print(event)`,
+          },
+          {
+            id: 'ts',
+            label: 'stream.ts',
+            language: 'typescript',
+            code: `import { ErandilStream } from '@erandil/sdk';
+
+const stream = new ErandilStream({ apiKey: 'er_live_your_key' });
+stream.on('open', () => stream.subscribe([{ channel: 'trades', segment: 'CRYPTO', symbol: 'BINANCE:BTCUSDT' }]));
+stream.on('message', console.log);
+stream.connect();`,
+          },
+        ]}
+      />
     </div>
   );
 }

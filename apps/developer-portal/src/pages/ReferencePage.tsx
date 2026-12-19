@@ -25,171 +25,171 @@ export function ReferencePage() {
   }, [loadHealth]);
 
   return (
-    <div className="mx-auto max-w-[1380px] space-y-6 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E2736] pb-4">
+    <div className="mx-auto max-w-[1160px] space-y-8 px-6 py-8">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-5" style={{ borderColor: 'var(--border-hairline)' }}>
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#3B82F6]">
+          <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--primary)' }}>
             <BookOpen className="h-3.5 w-3.5" />
-            Exchange Microstructure &amp; Costs
+            EXCHANGE MICROSTRUCTURE &amp; HEALTH
           </div>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#EAECEF]">
+          <h1 className="mt-1 text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
             Segment &amp; Fee Specifications
           </h1>
-          <p className="mt-1 text-xs text-[#8B96A8]">
-            Statutory charges, trading hours, auto-square-off windows, and live feed telemetry
-            powering Erandil&apos;s simulated execution engine.
+          <p className="mt-1 text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Statutory charges, trading hours, auto-square-off windows, and live feed telemetry.
           </p>
         </div>
         <button
           type="button"
           onClick={() => void loadHealth()}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#1E2736] bg-[#141B26] px-3 py-1.5 text-xs font-medium text-[#EAECEF] hover:border-[#3B82F6]/60"
+          className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors hover:opacity-80"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-default)',
+            color: 'var(--text-primary)',
+          }}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           Poll Health
         </button>
       </div>
 
-      {/* Live Feed & Engine Health Card */}
-      <div className="dev-card grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Live Feed & Engine Health */}
+      <div
+        className="grid gap-4 rounded-2xl border p-5 sm:grid-cols-2 lg:grid-cols-4"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          borderColor: 'var(--border-hairline)',
+        }}
+      >
         <div className="flex items-center gap-3">
           <div
-            className={`flex h-9 w-9 items-center justify-center rounded-lg ${
-              telemetry?.ws_connected
-                ? 'bg-[#00C896]/15 text-[#00C896]'
-                : 'bg-[#F23645]/15 text-[#F87171]'
-            }`}
+            className="flex h-10 w-10 items-center justify-center rounded-xl"
+            style={{
+              backgroundColor: telemetry?.ws_connected ? 'var(--bg-callout-success)' : 'var(--bg-callout-danger)',
+              color: telemetry?.ws_connected ? 'var(--text-callout-success)' : 'var(--text-callout-danger)',
+            }}
           >
             <Wifi className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-[10.5px] uppercase tracking-wider text-[#8B96A8]">Live Feed WS</div>
-            <div className="mono text-sm font-bold text-[#EAECEF]">
+            <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>Live Feed WS</div>
+            <div className="mono text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               {telemetry ? (telemetry.ws_connected ? 'CONNECTED' : 'DEGRADED') : 'OFFLINE'}
             </div>
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#3B82F6]/15 text-[#3B82F6]">
+          <div
+            className="flex h-10 w-10 items-center justify-center rounded-xl"
+            style={{ backgroundColor: 'var(--bg-active-nav)', color: 'var(--primary)' }}
+          >
             <Database className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-[10.5px] uppercase tracking-wider text-[#8B96A8]">DB Pool</div>
-            <div className="mono text-sm font-bold text-[#EAECEF]">
+            <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>DB Pool</div>
+            <div className="mono text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               {telemetry ? `${telemetry.db_pool_size - telemetry.db_pool_idle}/${telemetry.db_pool_size} active` : '—'}
             </div>
           </div>
         </div>
         <div>
-          <div className="text-[10.5px] uppercase tracking-wider text-[#8B96A8]">Active Quotes</div>
-          <div className="mt-0.5 mono text-lg font-bold text-[#EAECEF]">
+          <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>Active Quotes</div>
+          <div className="mt-0.5 mono text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
             {telemetry?.quotes_active ?? 0}
           </div>
         </div>
         <div>
-          <div className="text-[10.5px] uppercase tracking-wider text-[#8B96A8]">
+          <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
             Queued Orders / Algos
           </div>
-          <div className="mt-0.5 mono text-lg font-bold text-[#EAECEF]">
+          <div className="mt-0.5 mono text-xl font-bold" style={{ color: 'var(--text-primary)' }}>
             {telemetry ? `${telemetry.queued_orders} / ${telemetry.active_strategies}` : '—'}
           </div>
         </div>
       </div>
 
-      {/* Three Segment Specification Cards */}
+      {/* Three Segment Cards */}
       <div className="grid gap-5 lg:grid-cols-3">
-        {/* India NSE/BSE/NFO */}
-        <section className="dev-card flex flex-col p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#EAECEF]">India Equity &amp; NFO (INR)</h2>
-            <span className="rounded bg-[#3B82F6]/15 px-2 py-0.5 mono text-[10px] font-bold text-[#93C5FD]">
-              NSE / NFO
-            </span>
-          </div>
-          <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[#F5B700]">
-            <Clock className="h-3.5 w-3.5" />
-            <span>09:15–15:30 IST · MIS Square-Off at 15:15 IST</span>
-          </div>
-          <div className="mt-4 flex-1 space-y-2.5 text-xs">
-            {[
-              ['Brokerage (Intraday / F&O)', '₹20 flat or 0.03% (lower)'],
+        {[
+          {
+            title: 'India Equity & NFO (INR)',
+            badge: 'NSE / NFO',
+            hours: '09:15–15:30 IST · MIS Square-Off at 15:15 IST',
+            rows: [
+              ['Brokerage (Intraday / F&O)', '₹20 flat or 0.03%'],
               ['STT (Delivery)', '0.1% buy & sell'],
               ['STT (Intraday Equity)', '0.025% sell side'],
               ['STT (Options / Futures)', '0.0625% / 0.0125% sell'],
               ['SEBI Turnover Charge', '₹10 per ₹1 Cr'],
-              ['GST', '18% on brokerage + txn fees'],
+              ['GST', '18% on brokerage + fees'],
               ['Stamp Duty', '0.015% deliv / 0.003% intra'],
-              ['Product Types', 'CNC, MIS, NRML'],
-            ].map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between border-b border-[#1E2736] pb-1.5">
-                <span className="text-[#8B96A8]">{k}</span>
-                <span className="mono text-[11px] text-[#EAECEF]">{v}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* US Equities */}
-        <section className="dev-card flex flex-col p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#EAECEF]">US Equities (USD)</h2>
-            <span className="rounded bg-[#00C896]/15 px-2 py-0.5 mono text-[10px] font-bold text-[#00C896]">
-              NASDAQ / NYSE
-            </span>
-          </div>
-          <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[#8B96A8]">
-            <Clock className="h-3.5 w-3.5" />
-            <span>09:30–16:00 EST (IEX Real-Time Feed)</span>
-          </div>
-          <div className="mt-4 flex-1 space-y-2.5 text-xs">
-            {[
+            ],
+          },
+          {
+            title: 'US Equities (USD)',
+            badge: 'NASDAQ / NYSE',
+            hours: '09:30–16:00 EST · Alpaca IEX L1 Feed',
+            rows: [
               ['Commission', '$0.00 paper commission'],
-              ['Regulatory Pass-Through', 'SEC & TAF modeled on sell'],
+              ['Regulatory Pass-Through', 'SEC & TAF on sell'],
               ['Market Data Venue', 'Alpaca IEX L1 quotes'],
-              ['Slippage Model', 'Spread-half + depth impact'],
-              ['Settlement Cycle', 'T+1 simulated settlement'],
-              ['Shorting Rules', 'Reg-T 150% margin check'],
-              ['Currency', 'USD ($)'],
+              ['Slippage Model', 'Spread-half + impact'],
+              ['Settlement Cycle', 'T+1 simulated'],
+              ['Shorting Rules', 'Reg-T 150% margin'],
               ['Product Types', 'CNC, MIS'],
-            ].map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between border-b border-[#1E2736] pb-1.5">
-                <span className="text-[#8B96A8]">{k}</span>
-                <span className="mono text-[11px] text-[#EAECEF]">{v}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* Crypto Spot & Perpetuals */}
-        <section className="dev-card flex flex-col p-5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#EAECEF]">Crypto Spot &amp; Perps (USDT)</h2>
-            <span className="rounded bg-[#F5B700]/15 px-2 py-0.5 mono text-[10px] font-bold text-[#F5B700]">
-              BINANCE
-            </span>
-          </div>
-          <div className="mt-3 flex items-center gap-1.5 text-[11px] text-[#00C896]">
-            <Clock className="h-3.5 w-3.5" />
-            <span>24/7/365 UTC · Funding every 8h</span>
-          </div>
-          <div className="mt-4 flex-1 space-y-2.5 text-xs">
-            {[
+            ],
+          },
+          {
+            title: 'Crypto Spot & Perps (USDT)',
+            badge: 'BINANCE',
+            hours: '24/7/365 UTC · Funding every 8h',
+            rows: [
               ['Spot Maker / Taker', '0.10% / 0.10%'],
               ['USDT-M Perp Maker', '0.02%'],
               ['USDT-M Perp Taker', '0.05%'],
               ['Funding Schedule (UTC)', '00:00, 08:00, 16:00'],
-              ['Quote Currency', 'USDT (24h rolling vol)'],
+              ['Quote Currency', 'USDT (24h rolling)'],
               ['Historical Candles', '1m / 5m / 15m / 1h / 1d'],
-              ['Mark Price Basis', 'Binance premiumIndex'],
-              ['Rate Limit Bucket', 'Redis token bucket / key'],
-            ].map(([k, v]) => (
-              <div key={k} className="flex items-center justify-between border-b border-[#1E2736] pb-1.5">
-                <span className="text-[#8B96A8]">{k}</span>
-                <span className="mono text-[11px] text-[#EAECEF]">{v}</span>
-              </div>
-            ))}
-          </div>
-        </section>
+              ['Rate Limit Bucket', 'Redis token bucket'],
+            ],
+          },
+        ].map((card) => (
+          <section
+            key={card.title}
+            className="flex flex-col rounded-2xl border p-5"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-default)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                {card.title}
+              </h2>
+              <span
+                className="rounded-md px-2 py-0.5 mono text-[10px] font-bold"
+                style={{ backgroundColor: 'var(--bg-active-nav)', color: 'var(--primary)' }}
+              >
+                {card.badge}
+              </span>
+            </div>
+            <div className="mt-2.5 flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--primary)' }}>
+              <Clock className="h-3.5 w-3.5" />
+              <span>{card.hours}</span>
+            </div>
+            <div className="mt-4 flex-1 divide-y text-xs" style={{ borderColor: 'var(--border-hairline)' }}>
+              {card.rows.map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between py-2">
+                  <span style={{ color: 'var(--text-secondary)' }}>{k}</span>
+                  <span className="mono font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {v}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
       </div>
     </div>
   );

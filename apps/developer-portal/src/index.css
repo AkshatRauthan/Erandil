@@ -1,36 +1,153 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --bg-canvas: #080b10;
-  --bg-panel: #0e131b;
-  --bg-elevated: #141b26;
-  --bg-input: #0a0f17;
-  --border-subtle: #1e2736;
-  --border-strong: #2c384e;
-  --text-primary: #eaecef;
-  --text-secondary: #8b96a8;
-  --text-muted: #5d687b;
-  --accent-blue: #3b82f6;
-  --accent-gold: #f5b700;
-  --accent-emerald: #00c896;
-  --accent-rose: #f23645;
-  --accent-cyan: #22d3ee;
-  --scrollbar-track: #0b1018;
-  --scrollbar-thumb: #2b3648;
-  accent-color: var(--accent-blue);
+  color-scheme: light;
+  --bg-page: #ffffff;
+  --bg-header: #ffffff;
+  --bg-subtle: #f2f5fa;
+  --bg-card: #eef0f5;
+  --bg-surface: #ffffff;
+  --bg-pill: rgba(10, 12, 17, 0.035);
+  --bg-pill-hover: rgba(10, 12, 17, 0.075);
+  --bg-active-nav: rgba(0, 76, 236, 0.09);
+  --bg-callout-info: #eff6ff;
+  --border-callout-info: #bfdbfe;
+  --text-callout-info: #1e40af;
+  --bg-callout-warn: #fffbeb;
+  --border-callout-warn: #fde68a;
+  --text-callout-warn: #92400e;
+  --bg-callout-danger: #fef2f2;
+  --border-callout-danger: #fecaca;
+  --text-callout-danger: #991b1b;
+  --bg-callout-success: #ecfdf5;
+  --border-callout-success: #a7f3d0;
+  --text-callout-success: #065f46;
+
+  --border-hairline: #eef0f5;
+  --border-default: #dee0e5;
+  --border-strong: #c8cbd2;
+  --border-code: rgba(10, 12, 17, 0.1);
+
+  --text-primary: #0a0c11;
+  --text-heading: #16191e;
+  --text-secondary: #4f5257;
+  --text-body: #3e4045;
+  --text-muted: #6f7277;
+  --text-faint: #9ea0a5;
+
+  --primary: #004cec;
+  --primary-cta: #0052ff;
+  --primary-cta-hover: #0043d1;
+  --api-post: #3064e3;
+  --api-post-soft: rgba(48, 100, 227, 0.14);
+  --api-get-bg: rgba(34, 197, 94, 0.16);
+  --api-get-text: #15803d;
+  --api-del-bg: rgba(239, 68, 68, 0.14);
+  --api-del-text: #b91c1c;
+  --api-patch-bg: rgba(245, 158, 11, 0.16);
+  --api-patch-text: #b45309;
+
+  --code-frame: #f2f5fa;
+  --code-bg: #ffffff;
+  --code-text: #1f2328;
+  --tok-key: #0550ae;
+  --tok-str: #0a3069;
+  --tok-num: #0550ae;
+  --tok-kw: #cf222e;
+  --tok-fn: #8250df;
+  --tok-cmt: #6e7781;
+  --tok-flag: #953800;
+
+  --filter-active-bg: #0a0b0d;
+  --filter-active-text: #ffffff;
+  --inline-code-bg: #f2f5fa;
+  --inline-code-border: #e5e8ef;
+  --tag-warm-bg: #fef3c7;
+  --tag-warm-text: #92400e;
+
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #d1d5db;
+  accent-color: var(--primary-cta);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-page: #0b0c10;
+  --bg-header: #0b0c10;
+  --bg-subtle: #14171f;
+  --bg-card: #161922;
+  --bg-surface: #11131a;
+  --bg-pill: rgba(255, 255, 255, 0.055);
+  --bg-pill-hover: rgba(255, 255, 255, 0.1);
+  --bg-active-nav: rgba(87, 139, 250, 0.14);
+  --bg-callout-info: rgba(59, 130, 246, 0.1);
+  --border-callout-info: rgba(59, 130, 246, 0.32);
+  --text-callout-info: #93c5fd;
+  --bg-callout-warn: rgba(245, 158, 11, 0.1);
+  --border-callout-warn: rgba(245, 158, 11, 0.32);
+  --text-callout-warn: #fcd34d;
+  --bg-callout-danger: rgba(239, 68, 68, 0.1);
+  --border-callout-danger: rgba(239, 68, 68, 0.35);
+  --text-callout-danger: #fca5a5;
+  --bg-callout-success: rgba(16, 185, 129, 0.1);
+  --border-callout-success: rgba(16, 185, 129, 0.32);
+  --text-callout-success: #6ee7b7;
+
+  --border-hairline: #1e222e;
+  --border-default: #282d3c;
+  --border-strong: #394052;
+  --border-code: rgba(255, 255, 255, 0.1);
+
+  --text-primary: #f5f7fa;
+  --text-heading: #f0f2f6;
+  --text-secondary: #a1a7b3;
+  --text-body: #cbd0da;
+  --text-muted: #8b92a0;
+  --text-faint: #626875;
+
+  --primary: #578bfa;
+  --primary-cta: #0052ff;
+  --primary-cta-hover: #2563eb;
+  --api-post: #3064e3;
+  --api-post-soft: rgba(87, 139, 250, 0.18);
+  --api-get-bg: rgba(34, 197, 94, 0.16);
+  --api-get-text: #4ade80;
+  --api-del-bg: rgba(239, 68, 68, 0.16);
+  --api-del-text: #f87171;
+  --api-patch-bg: rgba(245, 158, 11, 0.16);
+  --api-patch-text: #fbbf24;
+
+  --code-frame: #161922;
+  --code-bg: #0b0c0e;
+  --code-text: #d4d4d4;
+  --tok-key: #79c0ff;
+  --tok-str: #a5d6ff;
+  --tok-num: #79c0ff;
+  --tok-kw: #ff7b72;
+  --tok-fn: #d2a8ff;
+  --tok-cmt: #8b949e;
+  --tok-flag: #ffa657;
+
+  --filter-active-bg: #f5f7fa;
+  --filter-active-text: #0a0b0d;
+  --inline-code-bg: #1a1e28;
+  --inline-code-border: #2a3040;
+  --tag-warm-bg: rgba(245, 158, 11, 0.16);
+  --tag-warm-text: #fcd34d;
+
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #2f3545;
 }
 
 @supports not (scrollbar-color: auto) {
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
     border-radius: 6px;
-    border: 2px solid var(--scrollbar-track);
   }
   ::-webkit-scrollbar-track {
     background: var(--scrollbar-track);
@@ -41,48 +158,78 @@ html,
 body,
 #root {
   min-height: 100%;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background-color: var(--bg-page);
+  color: var(--text-body);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 .mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-/* Fyers v3-inspired technical dot-grid hero surface */
-.tech-grid-hero {
-  background-color: var(--bg-panel);
-  background-image:
-    radial-gradient(ellipse 65% 55% at 80% -10%, rgb(59 130 246 / 0.16), transparent 65%),
-    radial-gradient(ellipse 50% 45% at 15% 110%, rgb(0 200 150 / 0.09), transparent 60%),
-    linear-gradient(rgb(30 39 54 / 0.45) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(30 39 54 / 0.45) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+/* Inline prose code pills matching Coinbase CDP */
+.inline-code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  font-weight: 500;
+  background-color: var(--inline-code-bg);
+  border: 1px solid var(--inline-code-border);
+  color: var(--text-heading);
+  border-radius: 6px;
+  padding: 0.12rem 0.4rem;
 }
 
-/* Subtle institutional card sheen */
-.dev-card {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.025);
+/* Coinbase / Mintlify step-by-step connector list */
+.cdp-steps {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
 }
 
-.dev-card-interactive {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.025);
-  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+.cdp-step {
+  position: relative;
+  display: flex;
+  gap: 1rem;
 }
 
-.dev-card-interactive:hover {
-  border-color: var(--border-strong);
-  background: #111823;
+.cdp-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 13.5px;
+  top: 34px;
+  bottom: -24px;
+  width: 1px;
+  background-color: var(--border-default);
 }
 
-/* Native <dialog> modal scroll-containment (modern-web-guidance) */
+.cdp-step-num {
+  display: flex;
+  height: 28px;
+  width: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-heading);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Coinbase syntax tokens */
+.tok-key { color: var(--tok-key); }
+.tok-str { color: var(--tok-str); }
+.tok-num { color: var(--tok-num); }
+.tok-kw { color: var(--tok-kw); }
+.tok-fn { color: var(--tok-fn); }
+.tok-cmt { color: var(--tok-cmt); font-style: italic; }
+.tok-flag { color: var(--tok-flag); }
+
+/* Native <dialog> modal scroll containment */
 dialog {
   padding: 0;
   color: var(--text-primary);
@@ -98,8 +245,8 @@ dialog:modal {
 }
 
 dialog::backdrop {
-  background: rgb(4 7 12 / 0.72);
-  backdrop-filter: blur(6px);
+  background: rgba(10, 12, 17, 0.45);
+  backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -108,7 +255,6 @@ dialog::backdrop {
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
-  container-type: inline-size;
 }
 
 .table-wrapper table {
@@ -121,5 +267,24 @@ dialog::backdrop {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
-  background: #0b1018;
+  background: var(--bg-subtle);
+}
+
+/* Subtle dot grid for visual preview frames on landing page */
+.cdp-preview-frame {
+  background-color: var(--bg-page);
+  background-image: radial-gradient(var(--border-default) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+/* Explicit hairline divider (Tailwind v4 divide-y doesn't inherit inline parent borderColor) */
+.cdp-divide > :not(:first-child) {
+  border-top: 1px solid var(--border-hairline);
+}
+
+/* Clean custom select without double native arrow */
+.cdp-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
 }

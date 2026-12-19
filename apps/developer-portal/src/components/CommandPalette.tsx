@@ -1,25 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Search, X } from 'lucide-react';
+import { ArrowRight, BookOpen, Code2, Search, Terminal, X } from 'lucide-react';
 import { ENDPOINT_CATALOG } from '../lib/endpointCatalog';
+import { DOC_PAGES, RECIPES } from '../lib/docsContent';
 import type { PortalRoute } from '../types';
 import { MethodBadge } from './MethodBadge';
 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
-  onNavigate: (route: PortalRoute, endpointId?: string) => void;
+  onNavigate: (route: PortalRoute, targetId?: string) => void;
 }
 
-const NAV_ITEMS: Array<{ route: PortalRoute; label: string; desc: string }> = [
-  { route: 'overview', label: 'Overview & Telemetry', desc: '4-step onboarding, live API KPIs & request log' },
+const CONSOLE_ITEMS: Array<{ route: PortalRoute; label: string; desc: string }> = [
+  { route: 'overview', label: 'Developer Console Overview', desc: 'Live telemetry KPIs & API request logs' },
   { route: 'keys', label: 'Apps & API Keys', desc: 'RBAC scopes, CIDR allowlists, rotate & revoke' },
-  { route: 'explorer', label: 'API Explorer (3-Col)', desc: 'OpenAPI 3.1 live sandbox & multi-language snippets' },
   { route: 'streams', label: 'WebSocket Inspector', desc: 'Real-time /ws/v1/stream client & channel chips' },
-  { route: 'webhooks', label: 'Webhooks & HMAC Studio', desc: 'Outbound pings, delivery logs, DLQ replay & verifier' },
-  { route: 'tradingview', label: 'TradingView Bridge', desc: 'PineScript v5 alert JSON & /api/v1/webhooks/inbound' },
-  { route: 'strategies', label: 'Deployed Algos', desc: 'Live StrategyRunner status, logs & emergency kill-all' },
+  { route: 'webhooks', label: 'Webhooks & DLQ', desc: 'Outbound pings, delivery logs, DLQ replay & HMAC verifier' },
+  { route: 'tradingview', label: 'TradingView Bridge', desc: 'PineScript v5 alerts & /api/v1/webhooks/inbound' },
+  { route: 'strategies', label: 'Deployed Algos', desc: 'Live StrategyRunner status, logs & kill-all' },
   { route: 'queue', label: 'Order Queue & DLQ', desc: 'p50/p95/p99 µs latency & dead-letter retries' },
-  { route: 'sdks', label: 'SDKs & Error Matrix', desc: 'erandil-py, @erandil/sdk & RMS rejection codes' },
   { route: 'reference', label: 'Segment & Fee Specs', desc: 'NSE/NFO STT/GST, US IEX, Crypto 8h funding & health' },
 ];
 
@@ -38,7 +37,6 @@ export function CommandPalette({ open, onClose, onNavigate }: CommandPaletteProp
     }
   }, [open]);
 
-  // Fallback light-dismiss when closedby isn't supported
   useEffect(() => {
     const dlg = ref.current;
     if (!dlg || 'closedBy' in HTMLDialogElement.prototype) return;
@@ -62,10 +60,19 @@ export function CommandPalette({ open, onClose, onNavigate }: CommandPaletteProp
   }, []);
 
   const q = query.trim().toLowerCase();
-  const filteredPages = useMemo(
-    () => NAV_ITEMS.filter((p) => !q || p.label.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q)),
+
+  const filteredDocs = useMemo(
+    () =>
+      DOC_PAGES.filter(
+        (d) =>
+          !q ||
+          d.title.toLowerCase().includes(q) ||
+          d.category.toLowerCase().includes(q) ||
+          d.lead.toLowerCase().includes(q)
+      ).slice(0, 6),
     [q]
   );
+
   const filteredEndpoints = useMemo(
     () =>
       ENDPOINT_CATALOG.filter(
@@ -75,59 +82,99 @@ export function CommandPalette({ open, onClose, onNavigate }: CommandPaletteProp
           ep.summary.toLowerCase().includes(q) ||
           ep.category.toLowerCase().includes(q) ||
           ep.method.toLowerCase().includes(q)
-      ).slice(0, 8),
+      ).slice(0, 7),
+    [q]
+  );
+
+  const filteredRecipes = useMemo(
+    () =>
+      RECIPES.filter(
+        (r) =>
+          !q ||
+          r.title.toLowerCase().includes(q) ||
+          r.summary.toLowerCase().includes(q) ||
+          r.tags.some((t) => t.toLowerCase().includes(q))
+      ).slice(0, 4),
+    [q]
+  );
+
+  const filteredConsole = useMemo(
+    () =>
+      CONSOLE_ITEMS.filter(
+        (p) => !q || p.label.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q)
+      ).slice(0, 5),
     [q]
   );
 
   return (
     <dialog
       ref={ref}
-      aria-label="Quick search commands and endpoints"
+      aria-label="Search documentation, APIs, and console"
       onClose={onClose}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className="overflow-hidden rounded-xl border border-[#2C384E] bg-[#0E131B] shadow-2xl">
-        <div className="flex items-center gap-2.5 border-b border-[#1E2736] px-4 py-3">
-          <Search className="h-4 w-4 text-[#8B96A8]" />
+      <div
+        className="overflow-hidden rounded-2xl border shadow-2xl"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-default)',
+        }}
+      >
+        <div
+          className="flex items-center gap-2.5 border-b px-4 py-3"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          <Search className="h-4 w-4" style={{ color: 'var(--text-muted)' }} />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to page, API endpoint, or feature..."
-            className="flex-1 bg-transparent text-sm text-[#EAECEF] placeholder-[#5D687B] focus:outline-none"
+            placeholder="Search docs, REST endpoints, recipes, or console..."
+            className="flex-1 bg-transparent text-sm focus:outline-none"
+            style={{ color: 'var(--text-primary)' }}
           />
           <button
             type="button"
             onClick={() => ref.current?.close()}
             aria-label="Close search"
-            className="rounded p-1 text-[#8B96A8] hover:bg-[#141B26] hover:text-[#EAECEF]"
+            className="rounded-lg p-1 hover:opacity-75"
+            style={{ color: 'var(--text-muted)' }}
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="max-h-[420px] space-y-4 overflow-y-auto p-3">
-          {filteredPages.length > 0 && (
+        <div className="max-h-[440px] space-y-4 overflow-y-auto p-3">
+          {filteredDocs.length > 0 && (
             <div>
-              <div className="mb-1.5 px-2 text-[10px] font-bold uppercase tracking-wider text-[#5D687B]">
-                Console Pages
+              <div
+                className="mb-1.5 px-2 text-[10.5px] font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-faint)' }}
+              >
+                Documentation
               </div>
               <div className="space-y-0.5">
-                {filteredPages.map((p) => (
+                {filteredDocs.map((d) => (
                   <button
-                    key={p.route}
+                    key={d.id}
                     type="button"
                     onClick={() => {
-                      onNavigate(p.route);
+                      onNavigate('docs', d.id);
                       ref.current?.close();
                     }}
-                    className="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-xs transition-colors hover:bg-[#141B26]"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:opacity-85"
+                    style={{ color: 'var(--text-heading)' }}
+                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
+                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                   >
-                    <div>
-                      <div className="font-semibold text-[#EAECEF]">{p.label}</div>
-                      <div className="text-[11px] text-[#8B96A8]">{p.desc}</div>
+                    <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--primary)' }} />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold">{d.title}</div>
+                      <div className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {d.category} · {d.lead}
+                      </div>
                     </div>
-                    <ArrowRight className="h-3.5 w-3.5 text-[#5D687B]" />
+                    <ArrowRight className="h-3.5 w-3.5" style={{ color: 'var(--text-faint)' }} />
                   </button>
                 ))}
               </div>
@@ -136,8 +183,11 @@ export function CommandPalette({ open, onClose, onNavigate }: CommandPaletteProp
 
           {filteredEndpoints.length > 0 && (
             <div>
-              <div className="mb-1.5 px-2 text-[10px] font-bold uppercase tracking-wider text-[#5D687B]">
-                REST API Reference
+              <div
+                className="mb-1.5 px-2 text-[10.5px] font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-faint)' }}
+              >
+                API Reference
               </div>
               <div className="space-y-0.5">
                 {filteredEndpoints.map((ep) => (
@@ -148,12 +198,17 @@ export function CommandPalette({ open, onClose, onNavigate }: CommandPaletteProp
                       onNavigate('explorer', ep.id);
                       ref.current?.close();
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors hover:bg-[#141B26]"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors"
+                    style={{ color: 'var(--text-heading)' }}
+                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
+                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                   >
                     <MethodBadge method={ep.method} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate mono text-[11.5px] text-[#EAECEF]">{ep.path}</div>
-                      <div className="truncate text-[11px] text-[#8B96A8]">{ep.summary}</div>
+                      <div className="truncate mono text-[11.5px] font-medium">{ep.path}</div>
+                      <div className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {ep.summary}
+                      </div>
                     </div>
                   </button>
                 ))}
@@ -161,9 +216,73 @@ export function CommandPalette({ open, onClose, onNavigate }: CommandPaletteProp
             </div>
           )}
 
-          {filteredPages.length === 0 && filteredEndpoints.length === 0 && (
-            <div className="py-8 text-center text-xs text-[#8B96A8]">
-              No matching pages or endpoints for &ldquo;{query}&rdquo;.
+          {filteredRecipes.length > 0 && (
+            <div>
+              <div
+                className="mb-1.5 px-2 text-[10.5px] font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-faint)' }}
+              >
+                Recipes
+              </div>
+              <div className="space-y-0.5">
+                {filteredRecipes.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => {
+                      onNavigate('recipes', r.id);
+                      ref.current?.close();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors"
+                    style={{ color: 'var(--text-heading)' }}
+                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
+                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                  >
+                    <Code2 className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold">{r.title}</div>
+                      <div className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {r.summary}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {filteredConsole.length > 0 && (
+            <div>
+              <div
+                className="mb-1.5 px-2 text-[10.5px] font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-faint)' }}
+              >
+                Dev Portal Console
+              </div>
+              <div className="space-y-0.5">
+                {filteredConsole.map((p) => (
+                  <button
+                    key={p.route}
+                    type="button"
+                    onClick={() => {
+                      onNavigate(p.route);
+                      ref.current?.close();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors"
+                    style={{ color: 'var(--text-heading)' }}
+                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
+                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                  >
+                    <Terminal className="h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold">{p.label}</div>
+                      <div className="truncate text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {p.desc}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>

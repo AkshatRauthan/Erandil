@@ -59,11 +59,20 @@ export function CredentialsDialog({
       onClose={onClose}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className="overflow-hidden rounded-xl border border-[#2C384E] bg-[#0E131B] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#1E2736] px-5 py-3.5">
+      <div
+        className="overflow-hidden rounded-2xl border shadow-2xl"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-default)',
+        }}
+      >
+        <div
+          className="flex items-center justify-between border-b px-5 py-3.5"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
           <div className="flex items-center gap-2">
-            <Shield className="h-4 w-4 text-[#F5B700]" />
-            <h1 id="vault-title" className="text-sm font-bold text-[#EAECEF]">
+            <Shield className="h-4 w-4" style={{ color: 'var(--primary)' }} />
+            <h1 id="vault-title" className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
               Developer Credentials Vault
             </h1>
           </div>
@@ -71,21 +80,27 @@ export function CredentialsDialog({
             type="button"
             onClick={() => ref.current?.close()}
             aria-label="Close vault"
-            className="rounded p-1 text-[#8B96A8] hover:bg-[#141B26] hover:text-[#EAECEF]"
+            className="rounded-lg p-1 hover:opacity-75"
+            style={{ color: 'var(--text-muted)' }}
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-4 p-5 text-xs">
-          <p className="text-[#8B96A8]">
-            Stored locally in your browser (<span className="mono text-[#EAECEF]">localStorage</span>) and
-            automatically attached to API Explorer, WebSocket Inspector, and Console requests.
+          <p style={{ color: 'var(--text-secondary)' }}>
+            Stored locally in your browser (<span className="inline-code">localStorage</span>) and
+            automatically attached to API Reference <strong>Try it</strong> requests, WebSocket
+            Inspector, and Dev portal console calls.
           </p>
 
           <div className="space-y-1.5">
-            <label htmlFor="vault-jwt" className="flex items-center gap-1.5 font-semibold text-[#EAECEF]">
-              <Shield className="h-3.5 w-3.5 text-[#3B82F6]" />
+            <label
+              htmlFor="vault-jwt"
+              className="flex items-center gap-1.5 font-semibold"
+              style={{ color: 'var(--text-heading)' }}
+            >
+              <Shield className="h-3.5 w-3.5" style={{ color: 'var(--primary)' }} />
               Session Bearer JWT
             </label>
             <textarea
@@ -95,13 +110,22 @@ export function CredentialsDialog({
               value={draftJwt}
               onChange={(e) => setDraftJwt(e.target.value)}
               placeholder="eyJhbGciOiJIUzI1NiIs..."
-              className="w-full rounded-md border border-[#1E2736] bg-[#0A0F17] p-2.5 mono text-[11px] text-[#EAECEF] placeholder-[#5D687B] focus:border-[#3B82F6] focus:outline-none"
+              className="w-full rounded-xl border p-2.5 mono text-[11px] focus:outline-none"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-default)',
+                color: 'var(--text-primary)',
+              }}
             />
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="vault-key" className="flex items-center gap-1.5 font-semibold text-[#EAECEF]">
-              <KeyRound className="h-3.5 w-3.5 text-[#F5B700]" />
+            <label
+              htmlFor="vault-key"
+              className="flex items-center gap-1.5 font-semibold"
+              style={{ color: 'var(--text-heading)' }}
+            >
+              <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--primary)' }} />
               Active API Key (<span className="mono">X-Api-Key</span>)
             </label>
             <input
@@ -110,17 +134,23 @@ export function CredentialsDialog({
               value={draftKey}
               onChange={(e) => setDraftKey(e.target.value)}
               placeholder="er_live_..."
-              className="h-9 w-full rounded-md border border-[#1E2736] bg-[#0A0F17] px-3 mono text-[11.5px] text-[#EAECEF] placeholder-[#5D687B] focus:border-[#3B82F6] focus:outline-none"
+              className="h-10 w-full rounded-xl border px-3 mono text-[11.5px] focus:outline-none"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-default)',
+                color: 'var(--text-primary)',
+              }}
             />
           </div>
 
           {verifyMsg && (
             <div
-              className={`flex items-center gap-2 rounded-md border p-2.5 text-[11.5px] ${
-                verifyMsg.ok
-                  ? 'border-[#00C896]/40 bg-[#00C896]/10 text-[#00C896]'
-                  : 'border-[#F23645]/40 bg-[#F23645]/10 text-[#F87171]'
-              }`}
+              className="flex items-center gap-2 rounded-xl border p-3 text-xs"
+              style={{
+                backgroundColor: verifyMsg.ok ? 'var(--bg-callout-success)' : 'var(--bg-callout-danger)',
+                borderColor: verifyMsg.ok ? 'var(--border-callout-success)' : 'var(--border-callout-danger)',
+                color: verifyMsg.ok ? 'var(--text-callout-success)' : 'var(--text-callout-danger)',
+              }}
             >
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>{verifyMsg.text}</span>
@@ -137,7 +167,11 @@ export function CredentialsDialog({
                 onSaveApiKey('');
                 setVerifyMsg(null);
               }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#1E2736] px-3 py-1.5 text-[#8B96A8] hover:border-[#F23645]/50 hover:text-[#F87171]"
+              className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-medium transition-colors hover:opacity-80"
+              style={{
+                borderColor: 'var(--border-default)',
+                color: 'var(--text-secondary)',
+              }}
             >
               <Trash2 className="h-3.5 w-3.5" />
               Clear
@@ -147,14 +181,19 @@ export function CredentialsDialog({
               <button
                 type="button"
                 onClick={() => ref.current?.close()}
-                className="rounded-md border border-[#1E2736] px-3.5 py-1.5 font-medium text-[#8B96A8] hover:text-[#EAECEF]"
+                className="rounded-xl border px-3.5 py-1.5 font-medium transition-colors hover:opacity-80"
+                style={{
+                  borderColor: 'var(--border-default)',
+                  color: 'var(--text-secondary)',
+                }}
               >
                 Close
               </button>
               <button
                 type="button"
                 onClick={() => void handleSave()}
-                className="rounded-md bg-[#3B82F6] px-4 py-1.5 font-semibold text-white hover:bg-[#2563EB]"
+                className="rounded-xl px-4 py-1.5 font-semibold text-white transition-opacity hover:opacity-90"
+                style={{ backgroundColor: 'var(--primary-cta)' }}
               >
                 Save &amp; Verify
               </button>
