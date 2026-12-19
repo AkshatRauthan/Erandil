@@ -171,8 +171,37 @@ pub struct EquityOverviewResponse {
     pub scanners: Vec<EquityScannerRow>,
 }
 
+fn strip_exchange_suffix(sym: &str) -> String {
+    let up = sym.to_uppercase();
+    up.strip_suffix(".NS")
+        .or_else(|| up.strip_suffix(".BO"))
+        .unwrap_or(&up)
+        .to_string()
+}
+
+fn is_index_symbol(sym: &str) -> bool {
+    let s = strip_exchange_suffix(sym);
+    matches!(
+        s.as_str(),
+        "NIFTY50"
+            | "NIFTY"
+            | "NIFTY_50"
+            | "BANKNIFTY"
+            | "FINNIFTY"
+            | "MIDCPNIFTY"
+            | "SENSEX"
+            | "INDIAVIX"
+            | "SPY"
+            | "QQQ"
+            | "DIA"
+            | "IWM"
+            | "VXX"
+            | "VIX"
+    )
+}
+
 fn infer_equity_sector(sym: &str, region: &str) -> &'static str {
-    let s = sym.to_uppercase();
+    let s = strip_exchange_suffix(sym);
     if region == "IN" {
         if matches!(
             s.as_str(),
@@ -243,6 +272,29 @@ fn infer_equity_sector(sym: &str, region: &str) -> &'static str {
             return "Consumer";
         }
         "Broad US"
+    }
+}
+
+fn heavyweight_multiplier(sym: &str, region: &str) -> f64 {
+    let s = strip_exchange_suffix(sym);
+    if region == "IN" {
+        match s.as_str() {
+            "HDFCBANK" => 2600.0,
+            "RELIANCE" => 2200.0,
+            "ICICIBANK" => 1900.0,
+            "INFY" => 1500.0,
+            "TCS" => 1100.0,
+            "ITC" | "BHARTIARTL" | "LT" => 950.0,
+            "SBIN" | "AXISBANK" | "KOTAKBANK" => 750.0,
+            _ => 250.0,
+        }
+    } else {
+        match s.as_str() {
+            "AAPL" | "NVDA" | "MSFT" => 40.0,
+            "AMZN" | "META" | "GOOGL" | "GOOG" | "AVGO" => 24.0,
+            "TSLA" | "AMD" | "NFLX" | "COST" => 12.0,
+            _ => 0.5, // Down-weight unknown microcaps/OTC tickers in index contribution
+        }
     }
 }
 
@@ -478,30 +530,40 @@ async fn compute_equity_overview(
         }
         quoted_count += 1;
 
-        let prev_close = st.map(|s| s.prev_close).filter(|&v| v > 0.0).unwrap_or(ltp);
-        let chg_pct = if prev_close > 0.0 {
-            ((ltp - prev_close) / prev_close) * 100.0
+        let raw_prev_close = st.map(|s| s.prev_close).filter(|&v| v > 0.0).unwrap_or(ltp);
+        let raw_chg_pct = if raw_prev_close > 0.0 {
+            ((ltp - raw_prev_close) / raw_prev_close) * 100.0
         } else {
             0.0
         };
-        if chg_pct > 0.05 {
-            adv += 1;
-        } else if chg_pct < -0.05 {
-            dec += 1;
-        } else {
-            flat += 1;
-        }
+        // Guard against corrupt/unadjusted low-volume seed bars (e.g. SUNPHARMA +196%, MARUTI -66%)
+        let is_outlier_jump = raw_chg_pct.abs() > 20.0;
+        let prev_close = if is_outlier_jump { ltp } else { raw_prev_close };
+        let chg_pct = if is_outlier_jump { 0.0 } else { raw_chg_pct };
 
         let cur_open = st.map(|s| s.cur_open).filter(|&v| v > 0.0).unwrap_or(ltp);
-        let gap_pct = if prev_close > 0.0 {
+        let raw_gap_pct = if prev_close > 0.0 {
             ((cur_open - prev_close) / prev_close) * 100.0
         } else {
             0.0
         };
-        if gap_pct >= 1.0 {
-            gap_ups_count += 1;
-        } else if gap_pct <= -1.0 {
-            gap_downs_count += 1;
+        let gap_pct = if raw_gap_pct.abs() > 20.0 { 0.0 } else { raw_gap_pct };
+
+        let is_idx = is_index_symbol(&sym);
+        if !is_idx {
+            if chg_pct > 0.05 {
+                adv += 1;
+            } else if chg_pct < -0.05 {
+                dec += 1;
+            } else {
+                flat += 1;
+            }
+
+            if gap_pct >= 1.0 {
+                gap_ups_count += 1;
+            } else if gap_pct <= -1.0 {
+                gap_downs_count += 1;
+            }
         }
         let gap_status = if gap_pct > 0.2 {
             if ltp >= cur_open {
@@ -535,14 +597,16 @@ async fn compute_equity_overview(
         } else {
             1.0
         };
-        if rvol > 0.0 {
-            rvols.push(rvol);
+        if !is_idx {
+            if rvol > 0.0 {
+                rvols.push(rvol);
+            }
+            session_turnover += ltp * cur_vol;
         }
-        session_turnover += ltp * cur_vol;
 
         let sma_20 = st.map(|s| s.sma_20).filter(|&v| v > 0.0).unwrap_or(ltp);
         let above_ema20 = ltp >= sma_20;
-        if above_ema20 {
+        if !is_idx && above_ema20 {
             above_ema20_count += 1;
         }
 
@@ -553,39 +617,45 @@ async fn compute_equity_overview(
         let dist_52w_high_pct = ((high_52w - ltp) / high_52w) * 100.0;
 
         let sector = infer_equity_sector(&sym, region);
-        let entry = sector_agg.entry(sector).or_insert((0.0, 0, 0, 0));
-        entry.0 += chg_pct;
-        if chg_pct > 0.05 {
-            entry.1 += 1;
-        } else if chg_pct < -0.05 {
-            entry.2 += 1;
+        if !is_idx {
+            let entry = sector_agg.entry(sector).or_insert((0.0, 0, 0, 0));
+            entry.0 += chg_pct;
+            if chg_pct > 0.05 {
+                entry.1 += 1;
+            } else if chg_pct < -0.05 {
+                entry.2 += 1;
+            }
+            entry.3 += 1;
+
+            let pts_base = heavyweight_multiplier(&sym, region);
+            if !is_outlier_jump && ltp >= 5.0 {
+                contributors.push(IndexContributor {
+                    symbol_id: sid.0,
+                    symbol: strip_exchange_suffix(&sym),
+                    chg_pct,
+                    points_contrib: (chg_pct / 100.0) * pts_base,
+                });
+            }
         }
-        entry.3 += 1;
 
-        let pts_base = if region == "IN" { 250.0 } else { 5.0 };
-        contributors.push(IndexContributor {
-            symbol_id: sid.0,
-            symbol: sym.clone(),
-            chg_pct,
-            points_contrib: (chg_pct / 100.0) * pts_base,
-        });
-
-        scanners.push(EquityScannerRow {
-            symbol_id: sid.0,
-            symbol: sym,
-            exchange,
-            sector: sector.to_string(),
-            ltp,
-            chg_pct,
-            rvol,
-            gap_pct,
-            gap_status: gap_status.to_string(),
-            range_52w_pct,
-            dist_52w_high_pct,
-            high_52w,
-            low_52w,
-            above_ema20,
-        });
+        if !is_idx {
+            scanners.push(EquityScannerRow {
+                symbol_id: sid.0,
+                symbol: strip_exchange_suffix(&sym),
+                exchange,
+                sector: sector.to_string(),
+                ltp,
+                chg_pct,
+                rvol,
+                gap_pct,
+                gap_status: gap_status.to_string(),
+                range_52w_pct,
+                dist_52w_high_pct,
+                high_52w,
+                low_52w,
+                above_ema20,
+            });
+        }
     }
 
     rvols.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -602,11 +672,13 @@ async fn compute_equity_overview(
     } else {
         1.0
     };
-    let above_ema20_pct = if quoted_count > 0 {
-        (above_ema20_count as f64 / quoted_count as f64) * 100.0
+    let stock_count = (adv + dec + flat).max(1);
+    let above_ema20_pct = if (adv + dec + flat) > 0 {
+        (above_ema20_count as f64 / stock_count as f64) * 100.0
     } else {
         50.0
     };
+    let _ = quoted_count;
 
     let default_sectors: &[&str] = if region == "IN" {
         &["Broad Market", "Banking & Fin", "IT", "Energy & Infra", "Auto", "Pharma"]
@@ -643,15 +715,43 @@ async fn compute_equity_overview(
     });
     contributors.truncate(6);
 
-    // Cross-region reference change
+    // Cross-region reference change from last 2 daily closes + live quote
     let cross_key = if region == "IN" { "NASDAQ:QQQ" } else { "NSE:NIFTY50" };
-    let cross_chg = state
-        .interner
-        .get_id(cross_key)
-        .and_then(|id| state.engine.latest_quote(id))
-        .and_then(|t| t.ltp.to_f64())
-        .map(|_| 0.0)
-        .unwrap_or(0.0);
+    let cross_chg = if let Some(cross_id) = state.interner.get_id(cross_key) {
+        let live_ltp = state
+            .engine
+            .latest_quote(cross_id)
+            .and_then(|t| t.ltp.to_f64())
+            .filter(|&v| v > 0.0);
+        let c_rows = sqlx::query(
+            r#"
+            WITH daily AS (
+                SELECT date_trunc('day', time) AS day, last(close, time)::float8 AS d_close
+                FROM candles_1m
+                WHERE symbol_id = $1 AND time >= NOW() - INTERVAL '14 days'
+                GROUP BY day
+                ORDER BY day DESC
+                LIMIT 2
+            )
+            SELECT d_close FROM daily
+            "#,
+        )
+        .bind(cross_id.0 as i32)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
+        let closes: Vec<f64> = c_rows.into_iter().filter_map(|r| r.try_get("d_close").ok()).collect();
+        let latest = live_ltp.or_else(|| closes.first().copied()).unwrap_or(0.0);
+        let prev = closes.get(1).copied().or_else(|| closes.first().copied()).unwrap_or(latest);
+        if prev > 0.0 && latest > 0.0 {
+            let pct = ((latest - prev) / prev) * 100.0;
+            if pct.abs() <= 20.0 { pct } else { 0.0 }
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
 
     Ok(EquityOverviewResponse {
         session: compute_session_info(region, cross_chg),
@@ -808,7 +908,7 @@ async fn compute_fno_cockpit(
         FROM instruments
         WHERE exchange = 'NFO' AND is_active = true
         ORDER BY strike ASC NULLS FIRST, symbol_id ASC
-        LIMIT 300
+        LIMIT 1000
         "#,
     )
     .fetch_all(&state.pool)
@@ -844,7 +944,13 @@ async fn compute_fno_cockpit(
             .and_then(|t| t.open_interest.and_then(|v| v.to_f64()))
             .unwrap_or(0.0);
 
-        if sym.contains(&underlying)
+        let matches_underlying = if underlying == "NIFTY" {
+            sym.starts_with("NIFTY")
+        } else {
+            sym.starts_with(&underlying)
+        };
+
+        if matches_underlying
             && let Some(ot) = opt_type.as_deref()
             && let Some(k_dec) = strike_dec
             && let Some(k) = k_dec.to_f64()
@@ -927,54 +1033,6 @@ async fn compute_fno_cockpit(
     strikes.sort_unstable();
     strikes.dedup();
 
-    let mut max_pain_strike = atm_strike;
-    let mut min_pain = f64::MAX;
-    for &k in &strikes {
-        let kf = k as f64;
-        let mut pain = 0.0;
-        for (&s, &oi) in &ce_oi_by_strike {
-            if kf > s as f64 {
-                pain += (kf - s as f64) * oi;
-            }
-        }
-        for (&s, &oi) in &pe_oi_by_strike {
-            if (s as f64) > kf {
-                pain += (s as f64 - kf) * oi;
-            }
-        }
-        if pain < min_pain {
-            min_pain = pain;
-            max_pain_strike = kf;
-        }
-    }
-
-    let max_ce_oi_strike = ce_oi_by_strike
-        .iter()
-        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(&k, _)| k as f64)
-        .unwrap_or(atm_strike + step * 4.0);
-    let max_pe_oi_strike = pe_oi_by_strike
-        .iter()
-        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(&k, _)| k as f64)
-        .unwrap_or(atm_strike - step * 4.0);
-
-    let pcr_total = if total_ce_oi > 0.0 {
-        total_pe_oi / total_ce_oi
-    } else {
-        1.0
-    };
-    let atm_straddle = if atm_ce_ltp > 0.0 && atm_pe_ltp > 0.0 {
-        atm_ce_ltp + atm_pe_ltp
-    } else {
-        (spot_price * 0.011).round()
-    };
-    let expected_move_pct = if spot_price > 0.0 {
-        (atm_straddle / spot_price) * 100.0
-    } else {
-        1.0
-    };
-
     let india_vix = state
         .interner
         .get_id("NSE:INDIAVIX")
@@ -983,6 +1041,73 @@ async fn compute_fno_cockpit(
         .filter(|&v| v > 0.0)
         .unwrap_or(13.85);
     let atm_iv = (india_vix * 1.04).clamp(8.0, 60.0);
+
+    // Check whether observed option strikes actually bracket live ATM strike & carry distinct OI
+    let min_observed = strikes.first().copied().map(|v| v as f64).unwrap_or(0.0);
+    let max_observed = strikes.last().copied().map(|v| v as f64).unwrap_or(0.0);
+    let brackets_atm = !strikes.is_empty() && min_observed < atm_strike && max_observed > atm_strike;
+    let ce_vals: Vec<f64> = ce_oi_by_strike.values().copied().collect();
+    let distinct_oi = ce_vals
+        .iter()
+        .any(|&v| v > 0.0 && (v - ce_vals[0]).abs() > 1.0);
+
+    let mut max_pain_strike = atm_strike;
+    let mut max_ce_oi_strike = atm_strike + step * 4.0;
+    let mut max_pe_oi_strike = atm_strike - step * 4.0;
+
+    if brackets_atm && distinct_oi {
+        let mut min_pain = f64::MAX;
+        for &k in &strikes {
+            let kf = k as f64;
+            let mut pain = 0.0;
+            for (&s, &oi) in &ce_oi_by_strike {
+                if kf > s as f64 {
+                    pain += (kf - s as f64) * oi;
+                }
+            }
+            for (&s, &oi) in &pe_oi_by_strike {
+                if (s as f64) > kf {
+                    pain += (s as f64 - kf) * oi;
+                }
+            }
+            if pain < min_pain {
+                min_pain = pain;
+                max_pain_strike = kf;
+            }
+        }
+        // Resistance wall >= ATM, Support wall <= ATM (prevent inverted Support > Resistance)
+        max_ce_oi_strike = ce_oi_by_strike
+            .iter()
+            .filter(|&(&k, _)| k as f64 >= atm_strike)
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(&k, _)| k as f64)
+            .unwrap_or(atm_strike + step * 4.0);
+        max_pe_oi_strike = pe_oi_by_strike
+            .iter()
+            .filter(|&(&k, _)| k as f64 <= atm_strike)
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(&k, _)| k as f64)
+            .unwrap_or(atm_strike - step * 4.0);
+        max_pain_strike = max_pain_strike.clamp(max_pe_oi_strike, max_ce_oi_strike);
+    }
+
+    let pcr_total = if distinct_oi && total_ce_oi > 0.0 {
+        total_pe_oi / total_ce_oi
+    } else {
+        1.0
+    };
+    let bs_straddle =
+        0.79788456 * spot_price * (atm_iv / 100.0) * (dte.max(1) as f64 / 365.0).sqrt();
+    let atm_straddle = if atm_ce_ltp > 0.0 && atm_pe_ltp > 0.0 {
+        atm_ce_ltp + atm_pe_ltp
+    } else {
+        bs_straddle.max(spot_price * 0.005)
+    };
+    let expected_move_pct = if spot_price > 0.0 {
+        (atm_straddle / spot_price) * 100.0
+    } else {
+        1.0
+    };
 
     // Futures term structure
     let near_key = format!("NFO:{underlying}_FUT");
@@ -1280,13 +1405,27 @@ async fn compute_crypto_derivatives(
         });
     }
 
-    // Compute 1h ATR% & 24h range% from TimescaleDB candles_1m for top quoted symbols
-    let top_ids: Vec<i32> = volatility_movers.iter().take(20).map(|v| v.symbol_id as i32).collect();
+    // Prioritize majors + highest quote-volume pairs for 24h TimescaleDB aggregation
+    volatility_movers.sort_by(|a, b| {
+        let a_major = matches!(a.symbol.as_str(), "BTCUSDT" | "ETHUSDT" | "SOLUSDT" | "BNBUSDT");
+        let b_major = matches!(b.symbol.as_str(), "BTCUSDT" | "ETHUSDT" | "SOLUSDT" | "BNBUSDT");
+        b_major.cmp(&a_major).then_with(|| {
+            b.quote_vol_usd
+                .partial_cmp(&a.quote_vol_usd)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+
+    // Compute 1h ATR%, 24h range% & 24h return from TimescaleDB candles_1m for top quoted symbols
+    let top_ids: Vec<i32> = volatility_movers.iter().take(40).map(|v| v.symbol_id as i32).collect();
+    let mut alts_beating_btc_pct = 50.0f64;
     if !top_ids.is_empty() {
         let atr_rows = sqlx::query(
             r#"
             SELECT
                 symbol_id,
+                first(open::float8, time) AS o24,
+                last(close::float8, time) AS c24,
                 max(high::float8) AS h24,
                 min(NULLIF(low::float8, 0)) AS l24,
                 sum(volume::float8) AS vol24,
@@ -1303,8 +1442,11 @@ async fn compute_crypto_derivatives(
         .unwrap_or_default();
 
         let mut atr_map: HashMap<u32, (f64, f64, f64)> = HashMap::new();
+        let mut ret_24h_map: HashMap<u32, f64> = HashMap::new();
         for ar in atr_rows {
             let sid = ar.get::<i32, _>("symbol_id") as u32;
+            let o24 = ar.try_get::<Option<f64>, _>("o24").ok().flatten().unwrap_or(0.0);
+            let c24 = ar.try_get::<Option<f64>, _>("c24").ok().flatten().unwrap_or(0.0);
             let h24 = ar.try_get::<Option<f64>, _>("h24").ok().flatten().unwrap_or(0.0);
             let l24 = ar.try_get::<Option<f64>, _>("l24").ok().flatten().unwrap_or(0.0);
             let vol24 = ar.try_get::<Option<f64>, _>("vol24").ok().flatten().unwrap_or(0.0);
@@ -1312,8 +1454,27 @@ async fn compute_crypto_derivatives(
             let range_24h = if l24 > 0.0 { ((h24 - l24) / l24) * 100.0 } else { 0.0 };
             let atr_1h = (avg_bar * 7.75).clamp(0.1, 25.0);
             atr_map.insert(sid, (atr_1h, range_24h, vol24));
+            if o24 > 0.0 && c24 > 0.0 {
+                ret_24h_map.insert(sid, ((c24 - o24) / o24) * 100.0);
+            }
         }
+        let btc_ret = spot_map
+            .get("BTCUSDT")
+            .and_then(|(sid, _, _)| ret_24h_map.get(sid))
+            .copied()
+            .unwrap_or(0.0);
+        let mut alts_total = 0usize;
+        let mut alts_beat = 0usize;
         for mv in &mut volatility_movers {
+            if let Some(&r) = ret_24h_map.get(&mv.symbol_id)
+                && !mv.symbol.starts_with("BTC")
+                && !mv.symbol.ends_with("_PERP")
+            {
+                alts_total += 1;
+                if r > btc_ret {
+                    alts_beat += 1;
+                }
+            }
             if let Some(&(atr1h, rng24, vol24)) = atr_map.get(&mv.symbol_id) {
                 mv.atr_pct_1h = atr1h;
                 mv.range_24h_pct = rng24;
@@ -1327,6 +1488,9 @@ async fn compute_crypto_derivatives(
                     }
                 }
             }
+        }
+        if alts_total > 0 {
+            alts_beating_btc_pct = (alts_beat as f64 / alts_total as f64) * 100.0;
         }
     }
     volatility_movers.sort_by(|a, b| {
@@ -1435,7 +1599,7 @@ async fn compute_crypto_derivatives(
         perp_quote_vol_usd,
         total_perp_oi_usd,
         oi_weighted_funding_8h_pct,
-        alts_beating_btc_pct: 50.0,
+        alts_beating_btc_pct,
         funding_radar,
         basis_pairs,
         volatility_movers,
