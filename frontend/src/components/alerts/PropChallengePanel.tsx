@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Award, ShieldAlert } from 'lucide-react';
 import { api } from '../../api/client';
+import { useAuthStore } from '../../stores/useAuthStore';
 
 const PROP_TIERS = [
   { segment: 'FNO_IN', tier_name: '₹25L NFO Intraday', starting_capital: '2500000' },
@@ -9,27 +10,34 @@ const PROP_TIERS = [
 ];
 
 export function PropChallengePanel() {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const [challenges, setChallenges] = useState<
     Awaited<ReturnType<typeof api.listPropChallenges>>
   >([]);
   const [err, setErr] = useState<string | null>(null);
 
   const load = () => {
+    if (!isAuthenticated) return;
     api
       .listPropChallenges()
       .then(setChallenges)
       .catch(() => {});
   };
 
-  useEffect(load, []);
+  useEffect(load, [isAuthenticated]);
 
   const enroll = async (t: (typeof PROP_TIERS)[number]) => {
     setErr(null);
+    if (!isAuthenticated) {
+      setErr('Sign in to start a Prop-Firm Evaluation Challenge.');
+      return;
+    }
     try {
       await api.startPropChallenge(t);
       load();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Failed to start challenge');
+      const msg = e instanceof Error ? e.message : 'Failed to start challenge';
+      setErr(msg.charAt(0).toUpperCase() + msg.slice(1));
     }
   };
 

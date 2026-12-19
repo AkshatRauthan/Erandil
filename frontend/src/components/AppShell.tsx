@@ -167,26 +167,24 @@ export function AppShell() {
             <span className="text-sm font-bold tracking-wider text-[#EAECEF]">ERANDIL</span>
           </div>
 
-          <div className="hidden xl:flex min-w-0 items-center gap-2 overflow-hidden border-l border-[#1E2433] pl-3">
-            {tickerItems.map(({ inst, ltp, chgPct }) => {
+          <div className="hidden xl:flex min-w-0 items-center gap-1.5 overflow-hidden border-l border-[#1E2433] pl-3">
+            {tickerItems.map(({ inst, ltp, chgPct }, idx) => {
               const positive = chgPct >= 0;
               return (
                 <button
                   key={inst.symbol_id}
                   type="button"
                   onClick={() => setSelectedSymbolId(inst.symbol_id)}
-                  className="flex shrink-0 items-center gap-1.5 rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-1 text-xs hover:border-[#2C354B] transition-colors"
+                  className={`${idx >= 3 ? 'hidden 2xl:flex' : 'flex'} shrink-0 items-center gap-1.5 rounded border border-[#1E2433] bg-[#0B0E14] px-1.5 py-1 text-[11px] hover:border-[#2C354B] transition-colors`}
                 >
                   <span className="font-semibold text-[#848E9C]">
-                    {inst.instrument_key === 'NASDAQ:QQQ'
-                      ? 'NASDAQ (QQQ)'
-                      : inst.instrument_key.split(':')[1]}
+                    {inst.instrument_key.split(':')[1]}
                   </span>
                   <span className="mono font-semibold text-[#EAECEF]">
                     {ltp !== null ? formatPrice(ltp) : '—'}
                   </span>
                   <span
-                    className={`mono text-[11px] font-medium ${
+                    className={`mono text-[10.5px] font-medium ${
                       positive ? 'text-[#089981]' : 'text-[#F23645]'
                     }`}
                   >
@@ -379,6 +377,7 @@ export function AppShell() {
                   to={to}
                   end={to === '/'}
                   title={label}
+                  aria-label={badge && unreadCount > 0 ? `${label} (${unreadCount} unread)` : label}
                   className={({ isActive }) =>
                     `relative flex h-8 w-8 items-center justify-center rounded transition-colors ${
                       isActive

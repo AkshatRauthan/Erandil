@@ -520,6 +520,7 @@ function ScalperPane({
           </button>
           <button
             type="button"
+            aria-label={expanded ? 'Restore pane grid' : 'Maximize pane'}
             onClick={onToggleExpand}
             className="rounded p-1 text-[#848E9C] hover:text-[#EAECEF]"
           >
@@ -548,7 +549,8 @@ function ScalperPane({
             value={slPts}
             onChange={(e) => setSlPts(e.target.value)}
             placeholder="SL pts"
-            className="w-14 rounded border border-[#F23645]/30 bg-[#0B0E14] px-1.5 py-1 mono text-[10px] text-[#EAECEF] outline-none"
+            aria-label="Stop loss points"
+            className="w-[70px] rounded border border-[#F23645]/30 bg-[#0B0E14] px-1.5 py-1 mono text-[10px] text-[#EAECEF] outline-none"
           />
           <input
             type="number"
@@ -556,7 +558,8 @@ function ScalperPane({
             value={tpPts}
             onChange={(e) => setTpPts(e.target.value)}
             placeholder="TP pts"
-            className="w-14 rounded border border-[#089981]/30 bg-[#0B0E14] px-1.5 py-1 mono text-[10px] text-[#EAECEF] outline-none"
+            aria-label="Take profit points"
+            className="w-[70px] rounded border border-[#089981]/30 bg-[#0B0E14] px-1.5 py-1 mono text-[10px] text-[#EAECEF] outline-none"
           />
         </div>
 

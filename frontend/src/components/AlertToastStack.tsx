@@ -75,6 +75,7 @@ export function AlertToastStack() {
             </div>
             <button
               type="button"
+              aria-label="Dismiss alert"
               onClick={() => dismissAlertToast(t.id)}
               className="text-[#848E9C] hover:text-[#EAECEF]"
             >

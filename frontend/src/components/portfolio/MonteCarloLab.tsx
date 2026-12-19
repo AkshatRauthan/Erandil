@@ -111,14 +111,16 @@ export function MonteCarloLab({
               </span>
               <span
                 className={`rounded px-1.5 py-0.5 mono text-[10px] font-bold ${
-                  kelly?.status === 'OVER_SIZING'
-                    ? 'bg-[#F23645]/20 text-[#F23645]'
-                    : kelly?.status === 'UNDER_SIZING'
-                      ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
-                      : 'bg-[#089981]/20 text-[#089981]'
+                  !kelly || kelly.actual_avg_risk_pct <= 0
+                    ? 'bg-[#171C28] text-[#848E9C]'
+                    : kelly.status === 'OVER_SIZING'
+                      ? 'bg-[#F23645]/20 text-[#F23645]'
+                      : kelly.status === 'UNDER_SIZING'
+                        ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
+                        : 'bg-[#089981]/20 text-[#089981]'
                 }`}
               >
-                {kelly?.status ?? 'OPTIMAL'}
+                {!kelly || kelly.actual_avg_risk_pct <= 0 ? 'NO TRADES' : kelly.status}
               </span>
             </div>
             <div className="grid grid-cols-4 gap-2 mono text-[11px]">

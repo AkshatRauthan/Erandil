@@ -506,6 +506,7 @@ export function AlertsPage() {
                 </h2>
                 <button
                   type="button"
+                  aria-label="Close alert drawer"
                   onClick={() => setDrawerOpen(false)}
                   className="text-[#848E9C] hover:text-[#EAECEF]"
                 >

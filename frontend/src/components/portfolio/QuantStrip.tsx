@@ -102,10 +102,19 @@ export function QuantStrip({
             Max Drawdown &amp; Underwater
           </div>
           <div className="mt-1 mono text-lg font-bold text-[#F23645]">
-            {summary ? `-${summary.max_drawdown_pct.toFixed(2)}%` : '—'}
+            {summary
+              ? summary.max_drawdown_pct < 0.005
+                ? '0.00%'
+                : `-${summary.max_drawdown_pct.toFixed(2)}%`
+              : '—'}
           </div>
           <div className="mt-0.5 flex items-center justify-between mono text-[11px] text-[#848E9C]">
-            <span>Cur -{summary ? summary.current_drawdown_pct.toFixed(2) : '0.00'}%</span>
+            <span>
+              Cur{' '}
+              {summary && summary.current_drawdown_pct >= 0.005
+                ? `-${summary.current_drawdown_pct.toFixed(2)}%`
+                : '0.00%'}
+            </span>
             <span>{summary?.underwater_days ?? 0}d UW</span>
           </div>
         </div>

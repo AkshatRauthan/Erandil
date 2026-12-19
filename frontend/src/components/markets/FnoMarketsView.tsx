@@ -515,7 +515,7 @@ export function FnoMarketsView() {
       <div className="rounded-lg border border-[#1E2433] bg-[#12161F]">
         <div className="flex items-center justify-between border-b border-[#1E2433] px-4 py-2.5">
           <span className="text-xs font-bold uppercase tracking-wider text-[#EAECEF]">
-            {fnoUnderlying} CE / PE Strike Ladder (ATM ± 7 Strikes)
+            {fnoUnderlying} CE / PE Strike Ladder ({strikeRows.length} Strikes)
           </span>
           <span className="text-[11px] text-[#848E9C]">Click any contract to inspect on Terminal</span>
         </div>

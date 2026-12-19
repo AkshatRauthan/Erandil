@@ -516,7 +516,7 @@ export function EquityMarketsView() {
             )}
           </div>
           <div className="grid grid-cols-2 gap-2.5">
-            {(overview?.sectors ?? []).map((sec) => {
+            {(overview?.sectors ?? []).filter((s) => s.count > 0).map((sec) => {
               const up = sec.avg_chg_pct >= 0;
               const active = selectedSector === sec.sector;
               return (

@@ -38,11 +38,10 @@ export function PortfolioPage() {
 
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
   const currency =
-    marketSegment === 'CRYPTO'
+    activeAccount?.currency ??
+    (marketSegment === 'CRYPTO' || (marketSegment === 'EQUITY' && equityRegion === 'US')
       ? 'USD'
-      : marketSegment === 'EQUITY' && equityRegion === 'US'
-        ? 'USD'
-        : 'INR';
+      : 'INR');
 
   const benchmarkLabel =
     marketSegment === 'CRYPTO'

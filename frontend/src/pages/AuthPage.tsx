@@ -86,7 +86,10 @@ export function AuthPage() {
     }
   };
 
-  const activeError = localErr || error;
+  const rawError = localErr || error;
+  const activeError = rawError
+    ? rawError.charAt(0).toUpperCase() + rawError.slice(1)
+    : null;
 
   return (
     <div className="flex min-h-screen w-screen bg-[#0B0E14] text-[#EAECEF]">
@@ -205,10 +208,11 @@ export function AuthPage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             {!(mode === 'login' && mfaRequired) && (
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#848E9C]">Email</label>
+                <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-[#848E9C]">Email</label>
                 <div className="relative">
                   <Mail className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#848E9C]" />
                   <input
+                    id="auth-email"
                     type="email"
                     required
                     value={email}
@@ -222,10 +226,11 @@ export function AuthPage() {
 
             {mode !== 'verify-otp' && !(mode === 'login' && mfaRequired) && (
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#848E9C]">Password</label>
+                <label htmlFor="auth-password" className="mb-1.5 block text-xs font-medium text-[#848E9C]">Password</label>
                 <div className="relative">
                   <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#848E9C]" />
                   <input
+                    id="auth-password"
                     type="password"
                     required
                     minLength={8}

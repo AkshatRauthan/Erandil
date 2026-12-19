@@ -307,6 +307,13 @@ export function OrdersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E2433]/60">
+              {filteredOrders.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="px-4 py-10 text-center text-xs text-[#848E9C]">
+                    No orders found for the current account or filters.
+                  </td>
+                </tr>
+              )}
               {filteredOrders.map((o) => {
                 const canCancel = o.status === 'OPEN' || o.status === 'PARTIALLY_FILLED';
                 return (
@@ -366,6 +373,13 @@ export function OrdersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E2433]/60">
+              {filteredGtt.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-xs text-[#848E9C]">
+                    No active GTT trigger rules yet. Use the form above to add one.
+                  </td>
+                </tr>
+              )}
               {filteredGtt.map((g) => (
                 <tr key={g.id} className="hover:bg-[#171C28]/60">
                   <td className="px-3 py-2 font-semibold">
@@ -409,6 +423,13 @@ export function OrdersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E2433]/60">
+              {filteredFills.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-xs text-[#848E9C]">
+                    No executed fills recorded yet. Place an order in Terminal or Scalper.
+                  </td>
+                </tr>
+              )}
               {filteredFills.map((f) => (
                 <tr key={f.id} className="hover:bg-[#171C28]/60">
                   <td className="mono px-3 py-2 text-[#848E9C]">
@@ -442,6 +463,13 @@ export function OrdersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E2433]/60">
+              {ledger.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-10 text-center text-xs text-[#848E9C]">
+                    No double-entry ledger records yet.
+                  </td>
+                </tr>
+              )}
               {ledger.map((l) => {
                 const amt = Number(l.amount);
                 return (
