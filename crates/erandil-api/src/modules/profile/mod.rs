@@ -1,2 +1,6 @@
-pub mod handlers;
-pub use handlers::*;
+pub mod integrated_journal;
+pub mod overview;
+pub mod shared;
+
+pub use integrated_journal::*;
+pub use overview::*;
