@@ -3,6 +3,7 @@ export type TimezoneMode = 'AUTO_BY_SEGMENT' | 'MANUAL_OVERRIDE';
 export interface TimezonePreference {
   timezone_mode: TimezoneMode;
   timezone_override: string;
+  reporting_currency?: 'INR' | 'USD';
 }
 
 export const COMMON_TIMEZONES: Array<{ value: string; label: string }> = [

@@ -12,7 +12,6 @@ import {
   History,
   LayoutGrid,
   ListOrdered,
-  LogOut,
   Search,
   Settings,
   X,
@@ -20,7 +19,7 @@ import {
 import { api } from '../api/client';
 import { ErandilLogo } from './ErandilLogo';
 import { AlertToastStack } from './AlertToastStack';
-import { useAuthStore } from '../stores/useAuthStore';
+import { ProfileMenuPopover } from './profile/ProfileMenuPopover';
 import { useAlertStore } from '../stores/useAlertStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import { formatMoney, formatPrice } from '../utils/format';
@@ -51,7 +50,6 @@ const NAV_CLUSTERS = [
 ];
 
 export function AppShell() {
-  const { user, logout } = useAuthStore();
   const {
     instruments,
     ticks,
@@ -330,20 +328,8 @@ export function AppShell() {
             )}
           </div>
 
-          {/* User & Logout */}
-          {user && (
-            <div className="flex items-center gap-2 border-l border-[#1E2433] pl-3">
-              <span className="hidden sm:inline text-xs text-[#848E9C]">{user.email}</span>
-              <button
-                type="button"
-                onClick={() => void logout()}
-                title="Sign out"
-                className="rounded p-1.5 text-[#848E9C] hover:bg-[#171C28] hover:text-[#EAECEF] transition-colors"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-            </div>
-          )}
+          {/* Rightmost Profile Icon & Popover Menu */}
+          <ProfileMenuPopover />
         </div>
       </header>
 

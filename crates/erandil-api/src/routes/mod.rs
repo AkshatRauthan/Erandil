@@ -40,6 +40,7 @@ use crate::modules::{
         execute_basket_order, get_orders, get_rms_status, list_gtt_handler, modify_order,
         place_order, preview_order,
     },
+    profile::{get_integrated_calendar, get_integrated_day, get_profile_overview},
     prop::{
         get_prop_challenge, get_public_tearsheet, list_prop_challenges, start_prop_challenge,
         upsert_public_profile, verify_public_tearsheet,
@@ -150,7 +151,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/journal/trades/{trade_id}/timeline", get(get_trade_timeline))
         .route("/api/v1/journal/calendar", get(get_journal_calendar))
         .route("/api/v1/journal/day/{date}", get(get_journal_day).put(put_journal_day))
+        .route("/api/v1/journal/integrated/calendar", get(get_integrated_calendar))
+        .route("/api/v1/journal/integrated/day/{date}", get(get_integrated_day))
         .route("/api/v1/journal/analytics/attribution", get(get_journal_attribution))
+        .route("/api/v1/profile/overview", get(get_profile_overview))
         .route("/api/v1/backtest/run", post(run_backtest_handler))
         .route("/api/v1/backtest/wfa", post(run_wfa_handler))
         .route("/api/v1/backtest/heatmap-2d", post(run_heatmap_2d_handler))

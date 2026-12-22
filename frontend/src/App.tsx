@@ -8,6 +8,7 @@ import { JournalPage } from './pages/JournalPage';
 import { MarketsPage } from './pages/MarketsPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { PortfolioPage } from './pages/PortfolioPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { ReplayPage } from './pages/ReplayPage';
 import { ScalperPage } from './pages/ScalperPage';
 import { ScreenerPage } from './pages/ScreenerPage';
@@ -60,6 +61,7 @@ export function App() {
             <Route path="/portfolio" element={<PortfolioPage />} />
             <Route path="/orders" element={<OrdersPage />} />
             <Route path="/screener" element={<ScreenerPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>

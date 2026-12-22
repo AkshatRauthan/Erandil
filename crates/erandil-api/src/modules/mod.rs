@@ -6,4 +6,5 @@ pub mod developer;
 pub mod journal;
 pub mod markets_intel;
 pub mod orders;
+pub mod profile;
 pub mod prop;

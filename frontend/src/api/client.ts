@@ -435,6 +435,55 @@ export const api = {
       `/api/v1/journal/trades/${encodeURIComponent(tradeId)}/timeline?account_id=${accountId}`
     ),
 
+  // Integrated Profile Dashboard & Cross-Segment Journal
+  getProfileOverview: (params: {
+    mode: string;
+    range?: string;
+    reportingCurrency?: 'INR' | 'USD';
+  }) => {
+    const qs = new URLSearchParams({ mode: params.mode });
+    if (params.range) qs.set('range', params.range);
+    if (params.reportingCurrency) qs.set('reporting_currency', params.reportingCurrency);
+    return rawRequest<import('../types/profile').ProfileOverviewResponse>(
+      `/api/v1/profile/overview?${qs.toString()}`
+    );
+  },
+  getIntegratedCalendar: (params: {
+    mode: string;
+    month: string;
+    tz: string;
+    segments?: string[];
+  }) => {
+    const qs = new URLSearchParams({
+      mode: params.mode,
+      month: params.month,
+      tz: params.tz,
+    });
+    if (params.segments && params.segments.length > 0) {
+      qs.set('segments', params.segments.join(','));
+    }
+    return rawRequest<import('../types/profile').IntegratedCalendarResponse>(
+      `/api/v1/journal/integrated/calendar?${qs.toString()}`
+    );
+  },
+  getIntegratedDay: (params: {
+    date: string;
+    mode: string;
+    tz: string;
+    segments?: string[];
+  }) => {
+    const qs = new URLSearchParams({
+      mode: params.mode,
+      tz: params.tz,
+    });
+    if (params.segments && params.segments.length > 0) {
+      qs.set('segments', params.segments.join(','));
+    }
+    return rawRequest<import('../types/profile').IntegratedDayResponse>(
+      `/api/v1/journal/integrated/day/${encodeURIComponent(params.date)}?${qs.toString()}`
+    );
+  },
+
   // Strategy Backtester
   runBacktest: (body: {
     account_id: string;
