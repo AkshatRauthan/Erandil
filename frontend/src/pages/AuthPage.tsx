@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, KeyRound, Mail, ShieldCheck } from 'lucide-react';
 import { api } from '../api/client';
-import { ErandilLogo } from '../components/ErandilLogo';
+import { ErandilLogo } from '../components/layout/ErandilLogo';
 import { useAuthStore } from '../stores/useAuthStore';
 
 type AuthMode = 'login' | 'register' | 'verify-otp';

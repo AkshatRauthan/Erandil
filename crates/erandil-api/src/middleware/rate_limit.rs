@@ -1,3 +1,4 @@
+#[cfg(test)]
 use dashmap::DashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -79,11 +80,13 @@ pub async fn check_redis_token_bucket(
 }
 
 /// Deterministic in-memory token bucket for unit testing & local burst protection.
+#[cfg(test)]
 #[derive(Default)]
 pub struct LocalTokenBucket {
     buckets: DashMap<String, (f64, u64)>,
 }
 
+#[cfg(test)]
 impl LocalTokenBucket {
     pub fn check(&self, key: &str, rps: u32, now_ms: u64) -> TokenBucketDecision {
         let rate = rps.max(1) as f64;

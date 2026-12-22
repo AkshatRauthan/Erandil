@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { useMarketStore } from '../stores/useMarketStore';
+import { useMarketStore } from '../../stores/useMarketStore';
 
 interface OrderBookPanelProps {
   symbolId: number;

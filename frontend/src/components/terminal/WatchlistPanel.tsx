@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { useMarketStore } from '../stores/useMarketStore';
-import { formatPrice } from '../utils/format';
+import { useMarketStore } from '../../stores/useMarketStore';
+import { formatPrice } from '../../utils/format';
 import {
   getInstrumentSegment,
   MARKET_SEGMENT_LABELS,
   type MarketSegment,
-} from '../utils/segment';
+} from '../../utils/segment';
 
 const SUB_FILTERS: Record<MarketSegment, readonly string[]> = {
   EQUITY: ['ALL', 'NSE', 'BSE', 'NASDAQ'],

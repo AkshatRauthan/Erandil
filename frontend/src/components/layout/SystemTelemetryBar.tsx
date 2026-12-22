@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
-import { api } from '../api/client';
-import { useMarketStore, useToastStore } from '../stores/useMarketStore';
-import type { SystemTelemetryResponse } from '../types/developer';
+import { api } from '../../api/client';
+import { useMarketStore, useToastStore } from '../../stores/useMarketStore';
+import type { SystemTelemetryResponse } from '../../types/developer';
 
 export function SystemTelemetryBar() {
   const navigate = useNavigate();

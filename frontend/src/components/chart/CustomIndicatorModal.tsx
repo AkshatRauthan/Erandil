@@ -4,7 +4,7 @@ import {
   STUDY_COLORS,
   type CustomIndicatorConfig,
   type CustomIndicatorType,
-} from '../types/chartStudy';
+} from '../../types/chartStudy';
 
 interface CustomIndicatorModalProps {
   open: boolean;

@@ -1,3 +1,4 @@
+#[cfg(test)]
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -74,11 +75,13 @@ pub async fn finish_idempotency_redis(
 }
 
 /// In-memory idempotency store for unit testing without live Redis.
+#[cfg(test)]
 #[derive(Default)]
 pub struct LocalIdempotencyStore {
     entries: DashMap<String, Option<CachedIdempotentResponse>>,
 }
 
+#[cfg(test)]
 impl LocalIdempotencyStore {
     pub fn begin(&self, user_id: Uuid, key: &str) -> IdempotencyLookup {
         let rkey = format!("{user_id}:{key}");

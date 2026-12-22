@@ -39,6 +39,7 @@ pub struct AuthenticatedApiKey {
     pub key_id: Uuid,
     pub user_id: Uuid,
     pub scopes: Vec<ApiScope>,
+    #[allow(dead_code)]
     pub rate_limit_rps: u32,
     pub order_limit_rps: u32,
 }

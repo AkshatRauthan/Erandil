@@ -14,19 +14,19 @@ import {
   type UTCTimestamp,
   type HistogramData,
 } from 'lightweight-charts';
-import { api } from '../api/client';
-import { useMarketStore, useToastStore } from '../stores/useMarketStore';
-import { useChartStudyStore } from '../stores/useChartStudyStore';
+import { api } from '../../api/client';
+import { useMarketStore, useToastStore } from '../../stores/useMarketStore';
+import { useChartStudyStore } from '../../stores/useChartStudyStore';
 import { ChartDrawingToolbar } from './ChartDrawingToolbar';
 import { ChartDrawingOverlay } from './ChartDrawingOverlay';
 import { CustomIndicatorModal } from './CustomIndicatorModal';
-import { STUDY_COLORS, type DrawingTool } from '../types/chartStudy';
-import { formatMoney } from '../utils/format';
+import { STUDY_COLORS, type DrawingTool } from '../../types/chartStudy';
+import { formatMoney } from '../../utils/format';
 import {
   getDefaultProductForSegment,
   getInstrumentSegment,
   getProductsForSegment,
-} from '../utils/segment';
+} from '../../utils/segment';
 import {
   computeBollinger,
   computeEma,
@@ -35,7 +35,7 @@ import {
   computeVwap,
   toHeikinAshi,
   type OhlcvBar,
-} from '../utils/indicators';
+} from '../../utils/indicators';
 
 interface CandlestickChartProps {
   symbolId: number;

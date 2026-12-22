@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../api/client';
-import { CandlestickChart } from '../components/CandlestickChart';
-import { OrderBookPanel } from '../components/OrderBookPanel';
-import { OrderTicket } from '../components/OrderTicket';
-import { WatchlistPanel } from '../components/WatchlistPanel';
+import { CandlestickChart } from '../components/chart/CandlestickChart';
+import { OrderBookPanel } from '../components/terminal/OrderBookPanel';
+import { OrderTicket } from '../components/terminal/OrderTicket';
+import { WatchlistPanel } from '../components/terminal/WatchlistPanel';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import type { Order } from '../types/api';
 import { formatMoney, formatPrice } from '../utils/format';

@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, Trophy, X } from 'lucide-react';
-import { useAlertStore } from '../stores/useAlertStore';
-import { useMarketStore } from '../stores/useMarketStore';
+import { useAlertStore } from '../../stores/useAlertStore';
+import { useMarketStore } from '../../stores/useMarketStore';
 
 export function AlertToastStack() {
   const navigate = useNavigate();

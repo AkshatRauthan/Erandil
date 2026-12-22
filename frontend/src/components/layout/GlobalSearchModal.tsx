@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Search, X } from 'lucide-react';
-import { api } from '../api/client';
-import { useMarketStore } from '../stores/useMarketStore';
-import type { SearchInstrumentRow } from '../types/api';
-import { formatPrice } from '../utils/format';
+import { api } from '../../api/client';
+import { useMarketStore } from '../../stores/useMarketStore';
+import type { SearchInstrumentRow } from '../../types/api';
+import { formatPrice } from '../../utils/format';
 import {
   getInstrumentSegment,
   MARKET_SEGMENT_LABELS,
   type MarketSegment,
-} from '../utils/segment';
+} from '../../utils/segment';
 
 interface GlobalSearchModalProps {
   open: boolean;

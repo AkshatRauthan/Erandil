@@ -6,8 +6,8 @@ import {
   type ChartDrawing,
   type DrawingTool,
   type StudyPoint,
-} from '../types/chartStudy';
-import type { OhlcvBar } from '../utils/indicators';
+} from '../../types/chartStudy';
+import type { OhlcvBar } from '../../utils/indicators';
 
 interface ChartDrawingOverlayProps {
   chart: IChartApi | null;

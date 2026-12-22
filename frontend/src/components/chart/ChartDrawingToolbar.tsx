@@ -32,7 +32,7 @@ import {
   EMOJI_CATEGORIES,
   STUDY_COLORS,
   type DrawingTool,
-} from '../types/chartStudy';
+} from '../../types/chartStudy';
 
 interface ChartDrawingToolbarProps {
   activeTool: DrawingTool;

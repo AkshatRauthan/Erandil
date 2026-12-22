@@ -1,14 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api } from '../api/client';
-import { useMarketStore, useToastStore } from '../stores/useMarketStore';
-import type { OrderType, ProductType, Side, TimeInForce } from '../types/api';
-import { formatMoney } from '../utils/format';
+import { api } from '../../api/client';
+import { useMarketStore, useToastStore } from '../../stores/useMarketStore';
+import type { OrderType, ProductType, Side, TimeInForce } from '../../types/api';
+import { formatMoney } from '../../utils/format';
 import {
   getDefaultProductForSegment,
   getInstrumentSegment,
   getProductsForSegment,
   MARKET_SEGMENT_LABELS,
-} from '../utils/segment';
+} from '../../utils/segment';
 
 interface OrderTicketProps {
   symbolId: number;

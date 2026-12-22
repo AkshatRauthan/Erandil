@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { FastForward, Pause, Play, SkipForward, Square } from 'lucide-react';
 import { api } from '../api/client';
-import { CandlestickChart } from '../components/CandlestickChart';
-import { OrderTicket } from '../components/OrderTicket';
+import { CandlestickChart } from '../components/chart/CandlestickChart';
+import { OrderTicket } from '../components/terminal/OrderTicket';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import type { ReplaySessionInfo } from '../types/api';
 import { formatMoney, formatPrice } from '../utils/format';

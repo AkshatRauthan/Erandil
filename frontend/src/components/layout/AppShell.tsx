@@ -16,17 +16,17 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api } from '../../api/client';
 import { ErandilLogo } from './ErandilLogo';
 import { AlertToastStack } from './AlertToastStack';
-import { ProfileMenuPopover } from './profile/ProfileMenuPopover';
-import { useAlertStore } from '../stores/useAlertStore';
-import { useMarketStore, useToastStore } from '../stores/useMarketStore';
-import { formatMoney, formatPrice } from '../utils/format';
+import { ProfileMenuPopover } from '../profile/ProfileMenuPopover';
+import { useAlertStore } from '../../stores/useAlertStore';
+import { useMarketStore, useToastStore } from '../../stores/useMarketStore';
+import { formatMoney, formatPrice } from '../../utils/format';
 import {
   MARKET_SEGMENT_LABELS,
   type MarketSegment,
-} from '../utils/segment';
+} from '../../utils/segment';
 import { GlobalSearchModal } from './GlobalSearchModal';
 
 const NAV_CLUSTERS = [
