@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import type {
   DailyCalendarCell,
   KellyAudit,
@@ -184,13 +185,21 @@ export function MonteCarloLab({
             Daily Session PnL Heatmap (Click day to filter closed trades)
           </span>
           {selectedDate && (
-            <button
-              type="button"
-              onClick={() => onSelectDate(null)}
-              className="rounded border border-[#3B82F6]/40 bg-[#3B82F6]/15 px-2 py-0.5 text-[10px] font-semibold text-[#3B82F6]"
-            >
-              Date: {selectedDate} ×
-            </button>
+            <div className="flex items-center gap-2">
+              <Link
+                to={`/journal?mode=daily&date=${encodeURIComponent(selectedDate)}`}
+                className="rounded border border-[#089981]/40 bg-[#089981]/15 px-2 py-0.5 text-[10px] font-semibold text-[#089981] hover:bg-[#089981]/25"
+              >
+                Open in Daily Session Log →
+              </Link>
+              <button
+                type="button"
+                onClick={() => onSelectDate(null)}
+                className="rounded border border-[#3B82F6]/40 bg-[#3B82F6]/15 px-2 py-0.5 text-[10px] font-semibold text-[#3B82F6]"
+              >
+                Date: {selectedDate} ×
+              </button>
+            </div>
           )}
         </div>
         <div className="flex flex-wrap gap-1.5">

@@ -6,6 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Timelike, Utc};
+use chrono_tz::Tz;
 use erandil_analytics::{ClosedTrade, pair_fifo_trades};
 use erandil_domain::{Candle, SymbolId};
 use erandil_storage::{list_fills_chronological, query_candles_before};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::Row;
 use std::collections::HashMap;
+use std::str::FromStr;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -59,9 +61,10 @@ pub struct AttributionQuery {
     pub segment: Option<String>,
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
+    pub tz: Option<String>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Debug, Serialize, Clone)]
 pub struct EnrichedJournalTrade {
     pub trade_id: String,
     pub symbol_id: u32,
@@ -127,6 +130,7 @@ pub struct RatingExpectancyBucket {
 #[derive(Serialize)]
 pub struct HourEdgeBucket {
     pub hour_utc: u32,
+    pub hour_local: u32,
     pub trades: usize,
     pub win_rate: f64,
     pub total_net_pnl: f64,
@@ -134,6 +138,7 @@ pub struct HourEdgeBucket {
 
 #[derive(Serialize)]
 pub struct JournalAttributionResponse {
+    pub timezone: String,
     pub rule_followed_win_rate: f64,
     pub mistake_win_rate: f64,
     pub cost_of_mistakes: f64,
@@ -170,7 +175,7 @@ pub fn make_trade_id(t: &ClosedTrade) -> String {
     )
 }
 
-async fn resolve_aid(
+pub(crate) async fn resolve_aid(
     state: &AppState,
     headers: &HeaderMap,
     requested: Option<Uuid>,
@@ -184,7 +189,7 @@ async fn resolve_aid(
     Ok(aid)
 }
 
-async fn load_enriched_trades(
+pub(crate) async fn load_enriched_trades(
     state: &AppState,
     aid: Uuid,
 ) -> Result<Vec<EnrichedJournalTrade>, (StatusCode, String)> {
@@ -623,9 +628,17 @@ pub async fn get_journal_attribution(
         });
     }
 
+    let tz = q
+        .tz
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| Tz::from_str(s).ok())
+        .unwrap_or(chrono_tz::Asia::Kolkata);
+
     let mut hour_map: HashMap<u32, (usize, usize, f64)> = HashMap::new();
     for t in &trades {
-        let hr = t.opened_at.hour();
+        let hr = t.opened_at.with_timezone(&tz).hour();
         let e = hour_map.entry(hr).or_insert((0, 0, 0.0));
         e.0 += 1;
         let pnl = t.net_pnl.to_f64().unwrap_or(0.0);
@@ -636,16 +649,18 @@ pub async fn get_journal_attribution(
     }
     let mut hour_heatmap: Vec<HourEdgeBucket> = hour_map
         .into_iter()
-        .map(|(hour_utc, (n, w, tot))| HourEdgeBucket {
-            hour_utc,
+        .map(|(hr, (n, w, tot))| HourEdgeBucket {
+            hour_utc: hr,
+            hour_local: hr,
             trades: n,
             win_rate: if n > 0 { w as f64 / n as f64 * 100.0 } else { 0.0 },
             total_net_pnl: tot,
         })
         .collect();
-    hour_heatmap.sort_by_key(|h| h.hour_utc);
+    hour_heatmap.sort_by_key(|h| h.hour_local);
 
     Ok(Json(JournalAttributionResponse {
+        timezone: tz.name().to_string(),
         rule_followed_win_rate: if rule_total > 0 { rule_wins as f64 / rule_total as f64 * 100.0 } else { 0.0 },
         mistake_win_rate: if mistake_total > 0 { mistake_wins as f64 / mistake_total as f64 * 100.0 } else { 0.0 },
         cost_of_mistakes,

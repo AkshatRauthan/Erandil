@@ -342,13 +342,98 @@ export const api = {
       `/api/v1/journal/trades/${encodeURIComponent(tradeId)}`,
       { method: 'PATCH', body: JSON.stringify(body) }
     ),
-  getJournalAttribution: (accountId: string, segment?: string) => {
+  getJournalAttribution: (accountId: string, segment?: string, tz?: string) => {
     const qs = new URLSearchParams({ account_id: accountId });
     if (segment && segment !== 'ALL') qs.set('segment', segment);
+    if (tz) qs.set('tz', tz);
     return rawRequest<import('../types/workspaces').JournalAttributionResponse>(
       `/api/v1/journal/analytics/attribution?${qs.toString()}`
     );
   },
+
+  // User Preferences (Timezone)
+  getPreferences: () =>
+    rawRequest<import('../utils/timezone').TimezonePreference>('/api/v1/settings/preferences'),
+  updatePreferences: (body: Partial<import('../utils/timezone').TimezonePreference>) =>
+    rawRequest<import('../utils/timezone').TimezonePreference>('/api/v1/settings/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  // Day-Wise Session Log & Execution Timeline
+  getJournalCalendar: (params: {
+    accountId: string;
+    segment: string;
+    month: string;
+    tz: string;
+  }) => {
+    const qs = new URLSearchParams({
+      account_id: params.accountId,
+      segment: params.segment,
+      month: params.month,
+      tz: params.tz,
+    });
+    return rawRequest<import('../types/dailyJournal').JournalCalendarResponse>(
+      `/api/v1/journal/calendar?${qs.toString()}`
+    );
+  },
+  getJournalDay: (params: {
+    date: string;
+    accountId: string;
+    segment: string;
+    tz: string;
+  }) => {
+    const qs = new URLSearchParams({
+      account_id: params.accountId,
+      segment: params.segment,
+      tz: params.tz,
+    });
+    return rawRequest<import('../types/dailyJournal').JournalDayResponse>(
+      `/api/v1/journal/day/${encodeURIComponent(params.date)}?${qs.toString()}`
+    );
+  },
+  putJournalDay: async (
+    date: string,
+    body: {
+      account_id: string;
+      segment: 'EQUITY' | 'FNO' | 'CRYPTO';
+      market_tz: string;
+      pre_market_notes: string;
+      post_market_notes: string;
+      rules_for_tomorrow: string[];
+      scores_json: import('../types/dailyJournal').DailyScores;
+      linked_report_id?: string | null;
+      expected_version?: number;
+      force?: boolean;
+    }
+  ): Promise<
+    | { ok: true; session: import('../types/dailyJournal').DailySessionRecord }
+    | { ok: false; conflict: true; server_session: import('../types/dailyJournal').DailySessionRecord }
+  > => {
+    const tokens = getStoredTokens();
+    const res = await fetch(`/api/v1/journal/day/${encodeURIComponent(date)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tokens?.access_token ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 409) {
+      const data = (await res.json()) as import('../types/dailyJournal').VersionConflictError;
+      return { ok: false, conflict: true, server_session: data.server_session };
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(text || `HTTP ${res.status}`);
+    }
+    const session = (await res.json()) as import('../types/dailyJournal').DailySessionRecord;
+    return { ok: true, session };
+  },
+  getTradeTimeline: (tradeId: string, accountId: string) =>
+    rawRequest<import('../types/dailyJournal').TradeTimelineResponse>(
+      `/api/v1/journal/trades/${encodeURIComponent(tradeId)}/timeline?account_id=${accountId}`
+    ),
 
   // Strategy Backtester
   runBacktest: (body: {

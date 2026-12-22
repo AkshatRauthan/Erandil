@@ -52,6 +52,7 @@ export interface TagAttributionRow {
 }
 
 export interface JournalAttributionResponse {
+  timezone?: string;
   rule_followed_win_rate: number;
   mistake_win_rate: number;
   cost_of_mistakes: number;
@@ -73,6 +74,7 @@ export interface JournalAttributionResponse {
   }>;
   hour_heatmap: Array<{
     hour_utc: number;
+    hour_local?: number;
     trades: number;
     win_rate: number;
     total_net_pnl: number;

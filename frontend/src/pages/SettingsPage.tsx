@@ -1,16 +1,56 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { RotateCcw, Server, ShieldCheck, Wallet } from 'lucide-react';
+import { Globe, RotateCcw, Server, ShieldCheck, Wallet } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuthStore } from '../stores/useAuthStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
+import { usePreferencesStore } from '../stores/usePreferencesStore';
 import type { TotpSetupResponse } from '../types/api';
 import { formatMoney } from '../utils/format';
+import {
+  COMMON_TIMEZONES,
+  formatTzAbbr,
+  resolveEffectiveTimezone,
+  type TimezoneMode,
+} from '../utils/timezone';
 
 export function SettingsPage() {
   const { user, isGuestMode, refreshUser } = useAuthStore();
-  const { wsConnected, wsMode, wsLatencyMs, accounts, refreshAccountState } = useMarketStore();
+  const { wsConnected, wsMode, wsLatencyMs, accounts, refreshAccountState, marketSegment, equityRegion } =
+    useMarketStore();
+  const { timezone_mode, timezone_override, saving: tzSaving, hydrate: hydratePrefs, setTimezone } =
+    usePreferencesStore();
   const pushToast = useToastStore((s) => s.push);
+  const isAuthenticated = Boolean(user && !isGuestMode);
+
+  useEffect(() => {
+    void hydratePrefs(isAuthenticated);
+  }, [hydratePrefs, isAuthenticated]);
+
+  const effectiveTz = resolveEffectiveTimezone(marketSegment, equityRegion ?? 'IN', {
+    timezone_mode,
+    timezone_override,
+  });
+
+  const handleTimezoneChange = async (mode: TimezoneMode, override: string) => {
+    try {
+      await setTimezone(mode, override, isAuthenticated);
+      pushToast({
+        title: 'Timezone Preference Saved',
+        detail:
+          mode === 'AUTO_BY_SEGMENT'
+            ? 'Auto by segment (IST / EST / UTC)'
+            : `Manual override: ${override}`,
+        tone: 'bull',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Failed to Save Timezone',
+        detail: err instanceof Error ? err.message : 'Error',
+        tone: 'bear',
+      });
+    }
+  };
 
   const [totpSetup, setTotpSetup] = useState<TotpSetupResponse | null>(null);
   const [totpCode, setTotpCode] = useState('');
@@ -162,6 +202,81 @@ export function SettingsPage() {
             </button>
           </div>
         )}
+      </div>
+
+      {/* Display & Session Timezone */}
+      <div className="rounded border border-[#1E2433] bg-[#12161F] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-[#22D3EE]" />
+            <h2 className="text-sm font-bold">Display &amp; Session Timezone</h2>
+          </div>
+          <span className="mono rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-0.5 text-[11px] font-semibold text-[#22D3EE]">
+            Active: {formatTzAbbr(effectiveTz)} ({effectiveTz})
+          </span>
+        </div>
+
+        <p className="text-xs text-[#848E9C]">
+          Controls how Daily Session Log calendar dates, intraday PnL curves, execution timelines,
+          and session-hour heatmaps are bucketed. Historical timestamps stay immutable in UTC.
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <button
+            type="button"
+            data-testid="tz-mode-auto"
+            disabled={tzSaving}
+            onClick={() => void handleTimezoneChange('AUTO_BY_SEGMENT', timezone_override)}
+            className={`rounded border p-3 text-left transition ${
+              timezone_mode === 'AUTO_BY_SEGMENT'
+                ? 'border-[#3B82F6] bg-[#3B82F6]/10'
+                : 'border-[#1E2433] bg-[#0B0E14] hover:border-[#2E364A]'
+            }`}
+          >
+            <div className="font-bold text-[#EAECEF]">Auto by Segment (Recommended)</div>
+            <div className="mt-1 text-[11px] text-[#848E9C]">
+              India Equity &amp; F&amp;O → IST · US Equity → EST/EDT · Crypto → UTC
+            </div>
+          </button>
+
+          <button
+            type="button"
+            data-testid="tz-mode-manual"
+            disabled={tzSaving}
+            onClick={() => void handleTimezoneChange('MANUAL_OVERRIDE', timezone_override)}
+            className={`rounded border p-3 text-left transition ${
+              timezone_mode === 'MANUAL_OVERRIDE'
+                ? 'border-[#3B82F6] bg-[#3B82F6]/10'
+                : 'border-[#1E2433] bg-[#0B0E14] hover:border-[#2E364A]'
+            }`}
+          >
+            <div className="font-bold text-[#EAECEF]">Manual Override</div>
+            <div className="mt-1 text-[11px] text-[#848E9C]">
+              Force a single IANA timezone across every segment and journal view
+            </div>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <label htmlFor="tz-override-select" className="text-xs font-semibold text-[#848E9C]">
+            Override Timezone
+          </label>
+          <select
+            id="tz-override-select"
+            data-testid="tz-override-select"
+            value={timezone_override}
+            disabled={timezone_mode !== 'MANUAL_OVERRIDE' || tzSaving}
+            onChange={(e) => void handleTimezoneChange('MANUAL_OVERRIDE', e.target.value)}
+            className="mono rounded border border-[#1E2433] bg-[#0B0E14] px-3 py-1.5 text-xs text-[#EAECEF] outline-none focus:border-[#3B82F6] disabled:opacity-50"
+          >
+            {COMMON_TIMEZONES.map((tz) => (
+              <option key={tz.value} value={tz.value}>
+                {tz.label}
+              </option>
+            ))}
+          </select>
+          {tzSaving && <span className="mono text-[11px] text-[#848E9C]">Saving...</span>}
+        </div>
       </div>
 
       {/* Paper Trading Accounts */}

@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod market;
 pub mod positions;
+pub mod settings;
 
 use crate::daemons::lifecycle::admin_run_lifecycle;
 use crate::modules::{
@@ -30,8 +31,8 @@ use crate::modules::{
         revoke_api_key, rotate_api_key,
     },
     journal::{
-        get_journal_attribution, get_trade_replay_context, list_journal_trades,
-        upsert_journal_trade,
+        get_journal_attribution, get_journal_calendar, get_journal_day, get_trade_replay_context,
+        get_trade_timeline, list_journal_trades, put_journal_day, upsert_journal_trade,
     },
     markets_intel::handlers::{get_crypto_derivatives, get_equity_overview, get_fno_cockpit},
     orders::{
@@ -85,6 +86,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/refresh", post(auth::auth_refresh))
         .route("/api/v1/auth/logout", post(auth::auth_logout))
         .route("/api/v1/auth/me", get(auth::auth_me))
+        .route(
+            "/api/v1/settings/preferences",
+            get(settings::get_preferences).patch(settings::patch_preferences),
+        )
         .route("/api/v1/auth/mfa/totp/setup", post(auth::auth_totp_setup))
         .route("/api/v1/auth/mfa/totp/enable", post(auth::auth_totp_enable))
         .route("/api/v1/auth/mfa/totp/disable", post(auth::auth_totp_disable))
@@ -142,6 +147,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/journal/trades", get(list_journal_trades))
         .route("/api/v1/journal/trades/{trade_id}", patch(upsert_journal_trade))
         .route("/api/v1/journal/trades/{trade_id}/replay-context", get(get_trade_replay_context))
+        .route("/api/v1/journal/trades/{trade_id}/timeline", get(get_trade_timeline))
+        .route("/api/v1/journal/calendar", get(get_journal_calendar))
+        .route("/api/v1/journal/day/{date}", get(get_journal_day).put(put_journal_day))
         .route("/api/v1/journal/analytics/attribution", get(get_journal_attribution))
         .route("/api/v1/backtest/run", post(run_backtest_handler))
         .route("/api/v1/backtest/wfa", post(run_wfa_handler))

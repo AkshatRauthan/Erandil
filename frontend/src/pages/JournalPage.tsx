@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   createChart,
   ColorType,
@@ -12,6 +13,7 @@ import {
   Award,
   BookOpen,
   Bot,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -23,7 +25,13 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { CopilotDrawer } from '../components/copilot/CopilotDrawer';
+import { DailyCalendarGrid } from '../components/journal/DailyCalendarGrid';
+import { DailySessionEditor } from '../components/journal/DailySessionEditor';
+import { ExecutionTimeline } from '../components/journal/ExecutionTimeline';
+import { useAuthStore } from '../stores/useAuthStore';
 import { useMarketStore } from '../stores/useMarketStore';
+import { usePreferencesStore } from '../stores/usePreferencesStore';
+import type { JournalCalendarResponse } from '../types/dailyJournal';
 import type {
   JournalAttributionResponse,
   JournalTrade,
@@ -31,6 +39,12 @@ import type {
 } from '../types/workspaces';
 import { formatMoney, formatPrice } from '../utils/format';
 import { MARKET_SEGMENT_LABELS } from '../utils/segment';
+import {
+  formatDateInTz,
+  formatMonthInTz,
+  formatTzAbbr,
+  resolveEffectiveTimezone,
+} from '../utils/timezone';
 
 const DEFAULT_SETUP_TAGS = [
   'Breakout',
@@ -60,11 +74,86 @@ function formatDuration(sec: number): string {
 }
 
 export function JournalPage() {
-  const { accounts, activeAccountId, marketSegment } = useMarketStore();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { accounts, activeAccountId, marketSegment, equityRegion } = useMarketStore();
+  const { user, isGuestMode } = useAuthStore();
+  const { timezone_mode, timezone_override, hydrate: hydratePrefs } = usePreferencesStore();
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
   const currency = activeAccount?.currency ?? (marketSegment === 'CRYPTO' ? 'USDT' : 'INR');
 
-  const [mode, setMode] = useState<'forensic' | 'attribution'>('forensic');
+  useEffect(() => {
+    void hydratePrefs(Boolean(user && !isGuestMode));
+  }, [hydratePrefs, user, isGuestMode]);
+
+  const effectiveTz = useMemo(
+    () =>
+      resolveEffectiveTimezone(marketSegment, equityRegion ?? 'IN', {
+        timezone_mode,
+        timezone_override,
+      }),
+    [marketSegment, equityRegion, timezone_mode, timezone_override]
+  );
+
+  const initialModeParam = searchParams.get('mode');
+  const [mode, setModeState] = useState<'forensic' | 'daily' | 'attribution'>(
+    initialModeParam === 'daily'
+      ? 'daily'
+      : initialModeParam === 'attribution'
+        ? 'attribution'
+        : 'forensic'
+  );
+  const [selectedDate, setSelectedDateState] = useState<string>(
+    () => searchParams.get('date') || formatDateInTz(new Date(), effectiveTz)
+  );
+  const [calendarMonth, setCalendarMonth] = useState<string>(
+    () => (searchParams.get('date') || formatMonthInTz(new Date(), effectiveTz)).slice(0, 7)
+  );
+  const [calendarData, setCalendarData] = useState<JournalCalendarResponse | null>(null);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const [calendarRefreshKey, setCalendarRefreshKey] = useState(0);
+
+  const setMode = (next: 'forensic' | 'daily' | 'attribution') => {
+    setModeState(next);
+    const params = new URLSearchParams(searchParams);
+    params.set('mode', next);
+    if (next === 'daily') params.set('date', selectedDate);
+    setSearchParams(params, { replace: true });
+  };
+
+  const setSelectedDate = (nextDate: string) => {
+    setSelectedDateState(nextDate);
+    setCalendarMonth(nextDate.slice(0, 7));
+    const params = new URLSearchParams(searchParams);
+    params.set('mode', 'daily');
+    params.set('date', nextDate);
+    setSearchParams(params, { replace: true });
+  };
+
+  // Load monthly calendar data when in daily mode
+  useEffect(() => {
+    if (!activeAccount?.id || mode !== 'daily') return;
+    let cancelled = false;
+    setCalendarLoading(true);
+    api
+      .getJournalCalendar({
+        accountId: activeAccount.id,
+        segment: marketSegment,
+        month: calendarMonth,
+        tz: effectiveTz,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setCalendarData(res);
+          setCalendarLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCalendarLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAccount?.id, marketSegment, calendarMonth, effectiveTz, mode, calendarRefreshKey]);
   const [trades, setTrades] = useState<JournalTrade[]>([]);
   const [attribution, setAttribution] = useState<JournalAttributionResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -128,7 +217,7 @@ export function JournalPage() {
       });
 
     api
-      .getJournalAttribution(activeAccount.id, marketSegment)
+      .getJournalAttribution(activeAccount.id, marketSegment, effectiveTz)
       .then((res) => {
         if (!cancelled) setAttribution(res);
       })
@@ -139,7 +228,7 @@ export function JournalPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeAccount?.id, marketSegment, unreviewedOnly, setupFilter, emotionFilter, ratingFilter]);
+  }, [activeAccount?.id, marketSegment, effectiveTz, unreviewedOnly, setupFilter, emotionFilter, ratingFilter]);
 
   const visibleTrades = useMemo(() => {
     const q = searchQ.trim().toLowerCase();
@@ -508,6 +597,7 @@ export function JournalPage() {
         <div className="flex items-center gap-1">
           <button
             type="button"
+            data-testid="journal-tab-forensic"
             onClick={() => setMode('forensic')}
             className={`rounded px-3 py-1 text-xs font-semibold ${
               mode === 'forensic'
@@ -519,6 +609,20 @@ export function JournalPage() {
           </button>
           <button
             type="button"
+            data-testid="journal-tab-daily"
+            onClick={() => setMode('daily')}
+            className={`flex items-center gap-1.5 rounded px-3 py-1 text-xs font-semibold ${
+              mode === 'daily'
+                ? 'bg-[#3B82F6]/15 text-[#3B82F6] ring-1 ring-[#3B82F6]/40'
+                : 'text-[#848E9C] hover:text-[#EAECEF]'
+            }`}
+          >
+            <CalendarDays className="h-3.5 w-3.5" />
+            Daily Session Log
+          </button>
+          <button
+            type="button"
+            data-testid="journal-tab-attribution"
             onClick={() => setMode('attribution')}
             className={`rounded px-3 py-1 text-xs font-semibold ${
               mode === 'attribution'
@@ -987,7 +1091,56 @@ export function JournalPage() {
                     </div>
                   </div>
                 </div>
+
+                {/* Leg-by-leg Fill Execution Timeline */}
+                {activeAccount?.id && (
+                  <div className="px-4 pb-4">
+                    <ExecutionTimeline
+                      tradeId={selectedTrade.trade_id}
+                      accountId={activeAccount.id}
+                      currency={currency}
+                      timezone={effectiveTz}
+                    />
+                  </div>
+                )}
               </>
+            )}
+          </div>
+        </div>
+      ) : mode === 'daily' ? (
+        /* Mode C: Day-Wise Session Log & Calendar */
+        <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-hidden p-3 lg:flex-row">
+          <div className="w-full shrink-0 lg:w-[34%] lg:min-w-[340px]">
+            <DailyCalendarGrid
+              month={calendarMonth}
+              selectedDate={selectedDate}
+              timezone={effectiveTz}
+              currency={currency}
+              calendar={calendarData}
+              loading={calendarLoading}
+              onMonthChange={(m) => setCalendarMonth(m)}
+              onSelectDate={(d) => setSelectedDate(d)}
+            />
+          </div>
+          <div className="min-h-0 flex-1">
+            {activeAccount?.id ? (
+              <DailySessionEditor
+                date={selectedDate}
+                accountId={activeAccount.id}
+                segment={marketSegment}
+                currency={currency}
+                timezone={effectiveTz}
+                onDateChange={(d) => setSelectedDate(d)}
+                onSaved={() => setCalendarRefreshKey((k) => k + 1)}
+                onInspectTrade={(tid) => {
+                  setSelectedId(tid);
+                  setMode('forensic');
+                }}
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center rounded-md border border-[#1E2433] bg-[#12161F] text-xs text-[#848E9C]">
+                Select or sign in to a paper account to view daily sessions.
+              </div>
             )}
           </div>
         </div>
@@ -1159,12 +1312,12 @@ export function JournalPage() {
 
                 <div className="lg:col-span-5 rounded-md border border-[#1E2433] bg-[#12161F] p-3">
                   <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[#EAECEF]">
-                    Session Hour Edge (UTC)
+                    Session Hour Edge ({formatTzAbbr(attribution.timezone ?? effectiveTz)})
                   </h3>
                   <div className="grid grid-cols-4 gap-1.5">
                     {attribution.hour_heatmap.slice(0, 12).map((h) => (
                       <div
-                        key={h.hour_utc}
+                        key={h.hour_local ?? h.hour_utc}
                         className={`rounded border p-2 text-center mono text-[11px] ${
                           h.total_net_pnl >= 0
                             ? 'border-[#089981]/30 bg-[#089981]/10'
@@ -1172,7 +1325,7 @@ export function JournalPage() {
                         }`}
                       >
                         <div className="font-bold text-[#EAECEF]">
-                          {String(h.hour_utc).padStart(2, '0')}:00
+                          {String(h.hour_local ?? h.hour_utc).padStart(2, '0')}:00
                         </div>
                         <div className={h.total_net_pnl >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
                           {h.win_rate.toFixed(0)}% ({h.trades})
