@@ -36,6 +36,8 @@ interface PreferencesState extends TimezonePreference {
   reporting_currency: BaselineCurrency;
   fx_usdt_mode: FxUsdtMode;
   fx_hedge_mode: FxHedgeMode;
+  tax_jurisdiction: 'IN' | 'US' | 'NONE';
+  tax_slab_pct: number;
   loaded: boolean;
   saving: boolean;
   hydrate: (isAuthenticated: boolean) => Promise<void>;
@@ -49,6 +51,8 @@ interface PreferencesState extends TimezonePreference {
       reporting_currency?: BaselineCurrency;
       fx_usdt_mode?: FxUsdtMode;
       fx_hedge_mode?: FxHedgeMode;
+      tax_jurisdiction?: 'IN' | 'US' | 'NONE';
+      tax_slab_pct?: number;
     },
     isAuthenticated: boolean
   ) => Promise<void>;
@@ -59,6 +63,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   reporting_currency: loadInitial().reporting_currency ?? 'INR',
   fx_usdt_mode: loadInitial().fx_usdt_mode ?? 'LIVE_PEG',
   fx_hedge_mode: loadInitial().fx_hedge_mode ?? 'UNHEDGED',
+  tax_jurisdiction: loadInitial().tax_jurisdiction ?? 'IN',
+  tax_slab_pct: loadInitial().tax_slab_pct ?? 30,
   loaded: false,
   saving: false,
 
@@ -76,6 +82,8 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         reporting_currency: pref.reporting_currency ?? 'INR',
         fx_usdt_mode: pref.fx_usdt_mode ?? 'LIVE_PEG',
         fx_hedge_mode: pref.fx_hedge_mode ?? 'UNHEDGED',
+        tax_jurisdiction: pref.tax_jurisdiction ?? 'IN',
+        tax_slab_pct: pref.tax_slab_pct ?? 30,
         loaded: true,
       });
     } catch {

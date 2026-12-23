@@ -143,6 +143,21 @@ export function QuantStrip({
               Ulcer <strong>{rat ? rat.ulcer_index.toFixed(2) : '—'}</strong>
             </span>
           </div>
+          {summary?.risk_free_context && (
+            <div
+              title={`Excess return over ${summary.risk_free_context.benchmark_label}: ${summary.risk_free_context.excess_return_pct >= 0 ? '+' : ''}${summary.risk_free_context.excess_return_pct.toFixed(2)}%`}
+              className={`mono w-full text-[10px] ${
+                summary.roi_pct >= 0 && summary.risk_free_context.excess_return_pct < 0
+                  ? 'text-[#F59E0B]'
+                  : 'text-[#848E9C]'
+              }`}
+            >
+              Rf {summary.risk_free_context.annual_rate_pct.toFixed(2)}% ·{' '}
+              {summary.risk_free_context.benchmark_label} (Excess{' '}
+              {summary.risk_free_context.excess_return_pct >= 0 ? '+' : ''}
+              {summary.risk_free_context.excess_return_pct.toFixed(2)}%)
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#1E2433] bg-[#12161F] px-3 py-2 text-xs">

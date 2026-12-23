@@ -122,7 +122,45 @@ pub async fn get_tax_estimate(
         })
         .collect();
 
-    let estimate = estimate_tax(&jurisdiction, &seg_filter, slab_pct, &tax_inputs);
+    let estimate = if seg_filter == "ALL" && !trades.is_empty() {
+        // Classify per-trade by actual segment so Crypto VDA, Equity, and F&O never mix under one slab
+        let mut by_seg: std::collections::HashMap<String, Vec<TaxTradeInput>> =
+            std::collections::HashMap::new();
+        for (t, inp) in trades.iter().zip(tax_inputs.into_iter()) {
+            by_seg.entry(t.segment.to_uppercase()).or_default().push(inp);
+        }
+        let mut gross = 0.0;
+        let mut disallowed = 0.0;
+        let mut ltcg_ex = 0.0;
+        let mut taxable = 0.0;
+        let mut tax = 0.0;
+        let mut tds = 0.0;
+        for (s, list) in by_seg {
+            let sub = estimate_tax(&jurisdiction, &s, slab_pct, &list);
+            gross += sub.gross_realized_pnl;
+            disallowed += sub.disallowed_losses;
+            ltcg_ex += sub.ltcg_exemption_applied;
+            taxable += sub.taxable_gain_base;
+            tax += sub.est_income_tax;
+            tds += sub.est_tds_withheld;
+        }
+        TaxEstimateResult {
+            enabled: jurisdiction != "NONE",
+            jurisdiction: jurisdiction.clone(),
+            segment: "ALL".to_string(),
+            gross_realized_pnl: gross,
+            disallowed_losses: disallowed,
+            ltcg_exemption_applied: ltcg_ex,
+            taxable_gain_base: taxable,
+            est_income_tax: tax,
+            est_tds_withheld: tds,
+            est_post_tax_pnl: gross - tax,
+            effective_tax_rate_pct: if gross > 1e-6 { tax / gross * 100.0 } else { 0.0 },
+            is_illustrative: true,
+        }
+    } else {
+        estimate_tax(&jurisdiction, &seg_filter, slab_pct, &tax_inputs)
+    };
     let actual_return_pct = if initial_capital > 0.0 {
         estimate.gross_realized_pnl / initial_capital * 100.0
     } else {

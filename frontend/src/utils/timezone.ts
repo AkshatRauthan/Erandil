@@ -6,6 +6,8 @@ export interface TimezonePreference {
   reporting_currency?: import('../types/fx').BaselineCurrency;
   fx_usdt_mode?: import('../types/fx').FxUsdtMode;
   fx_hedge_mode?: import('../types/fx').FxHedgeMode;
+  tax_jurisdiction?: 'IN' | 'US' | 'NONE';
+  tax_slab_pct?: number;
 }
 
 export const COMMON_TIMEZONES: Array<{ value: string; label: string }> = [

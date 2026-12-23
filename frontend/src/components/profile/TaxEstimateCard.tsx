@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Landmark } from 'lucide-react';
 import { api } from '../../api/client';
+import { useAuthStore } from '../../stores/useAuthStore';
+import { usePreferencesStore } from '../../stores/usePreferencesStore';
 import { formatBaselineMoney } from '../../types/fx';
+import type { CurrencyFootprintCard } from '../../types/profile';
 
 interface TaxEstimateData {
   enabled: boolean;
@@ -25,19 +28,30 @@ interface TaxEstimateData {
 }
 
 export function TaxEstimateCard({
-  accountId,
+  accounts = [],
   segment = 'ALL',
 }: {
-  accountId?: string;
+  accounts?: CurrencyFootprintCard[];
   segment?: string;
 }) {
-  const [jur, setJur] = useState<'IN' | 'US' | 'NONE'>('IN');
+  const { user, isGuestMode } = useAuthStore();
+  const isAuthenticated = Boolean(user && !isGuestMode);
+  const { tax_jurisdiction, tax_slab_pct, setFxPreference } = usePreferencesStore();
+  const [selectedCur, setSelectedCur] = useState<string>(accounts[0]?.currency ?? 'INR');
   const [data, setData] = useState<TaxEstimateData | null>(null);
+
+  const selectedCard = accounts.find((c) => c.currency === selectedCur) ?? accounts[0];
+  const accountId = selectedCard?.account_ids[0];
 
   useEffect(() => {
     let cancelled = false;
     api
-      .getTaxEstimate({ accountId, segment, jurisdiction: jur })
+      .getTaxEstimate({
+        accountId,
+        segment,
+        jurisdiction: tax_jurisdiction,
+        slabPct: tax_slab_pct,
+      })
       .then((res) => {
         if (!cancelled) setData(res);
       })
@@ -47,7 +61,7 @@ export function TaxEstimateCard({
     return () => {
       cancelled = true;
     };
-  }, [accountId, segment, jur]);
+  }, [accountId, segment, tax_jurisdiction, tax_slab_pct]);
 
   if (!data) return null;
 
@@ -61,19 +75,39 @@ export function TaxEstimateCard({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 text-[10px]">
+        <div className="flex flex-wrap items-center gap-2 text-[10px]">
+          {accounts.length > 1 && (
+            <div className="flex rounded border border-[#1E2433] bg-[#0B0E14] p-0.5 font-semibold">
+              {accounts.map((c) => (
+                <button
+                  key={c.currency}
+                  type="button"
+                  onClick={() => setSelectedCur(c.currency)}
+                  className={`mono rounded px-2 py-0.5 ${
+                    selectedCard?.currency === c.currency
+                      ? 'bg-[#3B82F6]/20 text-[#3B82F6]'
+                      : 'text-[#848E9C] hover:text-[#EAECEF]'
+                  }`}
+                >
+                  {c.currency}
+                </button>
+              ))}
+            </div>
+          )}
+
           <span className="mono rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-0.5 text-[#22D3EE]">
             Rf {data.risk_free_context.annual_rate_pct.toFixed(2)}% ·{' '}
             {data.risk_free_context.benchmark_label}
           </span>
+
           <div className="flex rounded border border-[#1E2433] bg-[#0B0E14] p-0.5 font-semibold">
             {(['IN', 'US', 'NONE'] as const).map((j) => (
               <button
                 key={j}
                 type="button"
-                onClick={() => setJur(j)}
+                onClick={() => void setFxPreference({ tax_jurisdiction: j }, isAuthenticated)}
                 className={`rounded px-2 py-0.5 ${
-                  jur === j
+                  tax_jurisdiction === j
                     ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
                     : 'text-[#848E9C] hover:text-[#EAECEF]'
                 }`}

@@ -24,6 +24,8 @@ export function SettingsPage() {
     timezone_override,
     reporting_currency,
     fx_usdt_mode,
+    tax_jurisdiction,
+    tax_slab_pct,
     saving: tzSaving,
     hydrate: hydratePrefs,
     setTimezone,
@@ -375,6 +377,59 @@ export function SettingsPage() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-[#848E9C]">Tax Jurisdiction</span>
+            <div className="flex rounded border border-[#1E2433] bg-[#0B0E14] p-0.5 font-semibold">
+              {(['IN', 'US', 'NONE'] as const).map((j) => (
+                <button
+                  key={j}
+                  type="button"
+                  disabled={tzSaving}
+                  onClick={() => {
+                    void setFxPreference({ tax_jurisdiction: j }, isAuthenticated)
+                      .then(() =>
+                        pushToast({ title: 'Tax Jurisdiction Saved', detail: j, tone: 'bull' })
+                      )
+                      .catch(() => pushToast({ title: 'Save Failed', tone: 'bear' }));
+                  }}
+                  className={`rounded px-2.5 py-1 text-[11px] ${
+                    tax_jurisdiction === j
+                      ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
+                      : 'text-[#848E9C] hover:text-[#EAECEF]'
+                  }`}
+                >
+                  {j}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="tax-slab-select" className="font-semibold text-[#848E9C]">
+              Tax Slab %
+            </label>
+            <select
+              id="tax-slab-select"
+              value={tax_slab_pct}
+              disabled={tzSaving || tax_jurisdiction === 'NONE'}
+              onChange={(e) => {
+                const slab = Number(e.target.value);
+                void setFxPreference({ tax_slab_pct: slab }, isAuthenticated)
+                  .then(() =>
+                    pushToast({ title: 'Tax Slab Saved', detail: `${slab}%`, tone: 'bull' })
+                  )
+                  .catch(() => pushToast({ title: 'Save Failed', tone: 'bear' }));
+              }}
+              className="mono rounded border border-[#1E2433] bg-[#0B0E14] px-2.5 py-1 text-xs text-[#EAECEF] outline-none disabled:opacity-50"
+            >
+              {[10, 15, 20, 25, 30, 35, 40].map((v) => (
+                <option key={v} value={v}>
+                  {v}%
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       </div>

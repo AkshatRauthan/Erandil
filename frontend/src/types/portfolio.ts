@@ -68,6 +68,12 @@ export interface QuantSummaryResponse {
   tail_risk: TailRiskMetrics;
   kelly: KellyAudit;
   monte_carlo: MonteCarloResult;
+  risk_free_context?: {
+    annual_rate_pct: number;
+    benchmark_label: string;
+    excess_return_pct: number;
+    cash_opportunity_cost: number;
+  };
 }
 
 export interface AdvancedEquityPoint {

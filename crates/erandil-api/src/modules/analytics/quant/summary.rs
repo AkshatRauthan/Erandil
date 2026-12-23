@@ -84,6 +84,7 @@ pub struct QuantSummaryResponse {
     pub tail_risk: TailRiskMetrics,
     pub kelly: KellyAudit,
     pub monte_carlo: MonteCarloResult,
+    pub risk_free_context: erandil_analytics::risk_free::RiskFreeContext,
 }
 
 pub async fn get_quant_summary(
@@ -450,6 +451,12 @@ pub async fn get_quant_summary(
             status: kelly_status.to_string(),
         },
         monte_carlo: mc,
+        risk_free_context: erandil_analytics::risk_free::compute_risk_free_context(
+            &account.currency,
+            initial_capital,
+            roi_pct,
+            underwater_days.max(30) as f64,
+        ),
     }))
 }
 

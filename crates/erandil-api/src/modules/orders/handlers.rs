@@ -651,6 +651,17 @@ pub struct OrderPreviewRequest {
 }
 
 #[derive(serde::Serialize)]
+pub struct ExecutionPreviewTelemetry {
+    pub fill_mode: &'static str,
+    pub reference_l1_price: Decimal,
+    pub est_vwap_price: Decimal,
+    pub est_slippage_bps: f64,
+    pub levels_swept: i16,
+    pub will_partial_fill: bool,
+    pub source: &'static str,
+}
+
+#[derive(serde::Serialize)]
 pub struct OrderPreviewResponse {
     pub vwap_fill_price: Decimal,
     pub total_slippage_bps: f64,
@@ -660,6 +671,7 @@ pub struct OrderPreviewResponse {
     pub exchange_fee: Decimal,
     pub taxes: Decimal,
     pub total_fees: Decimal,
+    pub execution_preview: ExecutionPreviewTelemetry,
 }
 
 pub async fn preview_order(
@@ -708,6 +720,20 @@ pub async fn preview_order(
         notional,
     );
 
+    let walk = erandil_engine::book_walk::walk_order_book(
+        matches!(body.side, erandil_domain::Side::Buy),
+        body.qty,
+        body.limit_price,
+        erandil_engine::book_walk::OrderTif::Day,
+        &[],
+        tick.ltp,
+    );
+    let src_label = match walk.source {
+        erandil_engine::book_walk::FillSource::IdealLtp => "IDEAL_LTP",
+        erandil_engine::book_walk::FillSource::L2BookWalk => "L2_BOOK_WALK",
+        erandil_engine::book_walk::FillSource::SyntheticFallback => "SYNTHETIC_FALLBACK",
+    };
+
     Ok(Json(OrderPreviewResponse {
         vwap_fill_price,
         total_slippage_bps,
@@ -717,6 +743,15 @@ pub async fn preview_order(
         exchange_fee: fees.exchange_fee,
         taxes: fees.taxes,
         total_fees: fees.total(),
+        execution_preview: ExecutionPreviewTelemetry {
+            fill_mode: "STRICT_L2",
+            reference_l1_price: walk.reference_l1_price,
+            est_vwap_price: vwap_fill_price,
+            est_slippage_bps: total_slippage_bps,
+            levels_swept: walk.levels_swept,
+            will_partial_fill: walk.remaining_qty > Decimal::ZERO,
+            source: src_label,
+        },
     }))
 }
 

@@ -176,7 +176,7 @@ export function ProfileOverviewTab({ data, basis, timezone }: ProfileOverviewTab
       />
 
       {/* Lightweight Post-Tax Take-Home & Risk-Free Hurdle */}
-      <TaxEstimateCard accountId={data.currency_cards[0]?.account_ids[0]} />
+      <TaxEstimateCard accounts={data.currency_cards} />
 
       {/* Band 2: Indexed-to-100 Curve (62%) + Segment Behavioral Health (38%) */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
