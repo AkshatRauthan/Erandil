@@ -11,6 +11,7 @@ import {
 import { formatMoney } from '../../utils/format';
 import { formatTimeInTz, formatTzAbbr } from '../../utils/timezone';
 import { FxAttributionCard } from './FxAttributionCard';
+import { TaxEstimateCard } from './TaxEstimateCard';
 
 interface ProfileOverviewTabProps {
   data: ProfileOverviewResponse;
@@ -173,6 +174,9 @@ export function ProfileOverviewTab({ data, basis, timezone }: ProfileOverviewTab
         usdtMode={fx_usdt_mode}
         days={data.range === '7D' ? 7 : data.range === '90D' ? 90 : data.range === 'ALL' ? 365 : 30}
       />
+
+      {/* Lightweight Post-Tax Take-Home & Risk-Free Hurdle */}
+      <TaxEstimateCard accountId={data.currency_cards[0]?.account_ids[0]} />
 
       {/* Band 2: Indexed-to-100 Curve (62%) + Segment Behavioral Health (38%) */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">

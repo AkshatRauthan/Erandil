@@ -1,3 +1,4 @@
+pub mod book_walk;
 pub mod execution;
 pub mod latency;
 

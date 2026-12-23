@@ -204,4 +204,38 @@ export const journalProfileApi = {
     );
   },
 
+  getTaxEstimate: (params: {
+    accountId?: string;
+    segment?: string;
+    jurisdiction?: string;
+    slabPct?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.accountId) qs.set('account_id', params.accountId);
+    if (params.segment) qs.set('segment', params.segment);
+    if (params.jurisdiction) qs.set('jurisdiction', params.jurisdiction);
+    if (params.slabPct !== undefined) qs.set('slab_pct', String(params.slabPct));
+    return rawRequest<{
+      enabled: boolean;
+      jurisdiction: string;
+      segment: string;
+      currency: string;
+      gross_realized_pnl: number;
+      disallowed_losses: number;
+      ltcg_exemption_applied: number;
+      taxable_gain_base: number;
+      est_income_tax: number;
+      est_tds_withheld: number;
+      est_post_tax_pnl: number;
+      effective_tax_rate_pct: number;
+      is_illustrative: boolean;
+      risk_free_context: {
+        annual_rate_pct: number;
+        benchmark_label: string;
+        excess_return_pct: number;
+        cash_opportunity_cost: number;
+      };
+    }>(`/api/v1/analytics/tax-estimate?${qs.toString()}`);
+  },
+
 };

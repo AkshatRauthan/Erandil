@@ -6,5 +6,5 @@ pub use handlers::{
 };
 pub use quant::{
     get_crypto_risk, get_equity_curve_advanced, get_fno_stress, get_fx_attribution, get_fx_rates,
-    get_quant_attribution, get_quant_summary,
+    get_quant_attribution, get_quant_summary, get_tax_estimate,
 };

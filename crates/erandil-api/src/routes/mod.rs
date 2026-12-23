@@ -13,6 +13,7 @@ use crate::modules::{
         get_analytics_equity_curve, get_analytics_exposure, get_analytics_summary,
         get_analytics_trades, get_crypto_risk, get_equity_curve_advanced, get_fno_stress,
         get_fx_attribution, get_fx_rates, get_quant_attribution, get_quant_summary,
+        get_tax_estimate,
     },
     backtest::{
         list_strategies, run_backtest_handler, run_heatmap_2d_handler,
@@ -142,6 +143,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/analytics/fno-stress", get(get_fno_stress))
         .route("/api/v1/analytics/crypto-risk", get(get_crypto_risk))
         .route("/api/v1/analytics/fx-attribution", get(get_fx_attribution))
+        .route("/api/v1/analytics/tax-estimate", get(get_tax_estimate))
         .route("/api/v1/fx/rates", get(get_fx_rates))
         .route("/api/v1/markets/fno/atm-pack", get(market::get_fno_atm_pack))
         .route("/api/v1/markets/equity/overview", get(get_equity_overview))

@@ -4,6 +4,8 @@ pub mod greeks_exposure;
 pub mod journal;
 pub mod metrics;
 pub mod portfolio_backtest;
+pub mod risk_free;
+pub mod tax_estimator;
 pub mod wfa;
 
 pub use equity_curve::{EquityPoint, build_equity_curve};
