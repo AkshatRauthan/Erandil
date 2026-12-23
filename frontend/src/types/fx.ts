@@ -1,37 +1,29 @@
-export type BaselineCurrency = 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED' | 'SGD' | 'JPY';
+export type BaselineCurrency = string;
 export type FxUsdtMode = 'LIVE_PEG' | 'PARITY';
 export type FxHedgeMode = 'UNHEDGED' | 'HEDGED_SIM';
 
-export const BASELINE_CURRENCIES: Array<{
-  code: BaselineCurrency;
-  symbol: string;
-  label: string;
-}> = [
-  { code: 'INR', symbol: '₹', label: 'INR · Indian Rupee (₹)' },
-  { code: 'USD', symbol: '$', label: 'USD · US Dollar ($)' },
-  { code: 'EUR', symbol: '€', label: 'EUR · Euro (€)' },
-  { code: 'GBP', symbol: '£', label: 'GBP · British Pound (£)' },
-  { code: 'AED', symbol: 'د.إ', label: 'AED · UAE Dirham (د.إ)' },
-  { code: 'SGD', symbol: 'S$', label: 'SGD · Singapore Dollar (S$)' },
-  { code: 'JPY', symbol: '¥', label: 'JPY · Japanese Yen (¥)' },
-];
-
-export function fxSymbol(code: string): string {
-  return BASELINE_CURRENCIES.find((c) => c.code === code)?.symbol ?? `${code} `;
-}
-
 export function formatBaselineMoney(value: number, code: string, digits = 0): string {
-  const sym = fxSymbol(code);
-  const abs = Math.abs(value);
-  const sign = value < 0 ? '-' : '';
-  return `${sign}${sym}${abs.toLocaleString(code === 'INR' ? 'en-IN' : 'en-US', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
+  const safeCode = code === 'USDT' ? 'USD' : code;
+  try {
+    return new Intl.NumberFormat(code === 'INR' ? 'en-IN' : 'en-US', {
+      style: 'currency',
+      currency: safeCode,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(value);
+  } catch {
+    const abs = Math.abs(value);
+    const sign = value < 0 ? '-' : '';
+    return `${sign}${code} ${abs.toLocaleString('en-US', {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    })}`;
+  }
 }
 
 export interface FxRateItem {
   currency: string;
+  name: string;
   rate_per_usd: number;
   source: string;
   is_stale: boolean;

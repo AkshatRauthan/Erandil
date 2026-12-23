@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::daemons::fx::{
-    SUPPORTED_BASELINES, fx_market_status, get_cross_rate_asof, get_cross_rate_live,
-    get_live_rate_per_usd,
+    fx_market_status, get_cross_rate_asof, get_cross_rate_live, get_live_rate_per_usd,
+    is_supported_currency, list_live_currencies,
 };
 use crate::middleware::auth::optional_bearer_user_id;
 use crate::modules::journal::handlers::load_enriched_trades;
@@ -26,6 +26,7 @@ use crate::state::AppState;
 #[derive(Debug, Clone, Serialize)]
 pub struct FxRateItem {
     pub currency: String,
+    pub name: String,
     pub rate_per_usd: f64,
     pub source: String,
     pub is_stale: bool,
@@ -42,17 +43,17 @@ pub struct FxRatesResponse {
 
 pub async fn get_fx_rates() -> Json<FxRatesResponse> {
     let now = Utc::now();
-    let mut rates = Vec::new();
-    for cur in ["INR", "EUR", "GBP", "AED", "SGD", "JPY", "USDT"] {
-        let spot = get_live_rate_per_usd(cur);
-        rates.push(FxRateItem {
-            currency: cur.to_string(),
+    let rates = list_live_currencies()
+        .into_iter()
+        .map(|(currency, name, spot)| FxRateItem {
+            currency,
+            name,
             rate_per_usd: spot.rate_per_usd,
             source: spot.source,
             is_stale: spot.is_stale,
             updated_at: spot.updated_at,
-        });
-    }
+        })
+        .collect();
     Json(FxRatesResponse {
         base: "USD",
         market_status: fx_market_status(now),
@@ -192,7 +193,7 @@ pub async fn get_fx_attribution(
         .baseline
         .as_deref()
         .map(|s| s.trim().to_uppercase())
-        .filter(|s| SUPPORTED_BASELINES.contains(&s.as_str()))
+        .filter(|s| is_supported_currency(s))
         .unwrap_or(saved_base);
 
     let usdt_mode = match q.usdt_mode.as_deref().map(|s| s.trim().to_uppercase()).as_deref() {

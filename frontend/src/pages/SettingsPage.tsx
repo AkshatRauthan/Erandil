@@ -6,7 +6,7 @@ import { useAuthStore } from '../stores/useAuthStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import { usePreferencesStore } from '../stores/usePreferencesStore';
 import type { TotpSetupResponse } from '../types/api';
-import { BASELINE_CURRENCIES, type BaselineCurrency, type FxUsdtMode } from '../types/fx';
+import type { BaselineCurrency, FxRateItem, FxUsdtMode } from '../types/fx';
 import { formatMoney } from '../utils/format';
 import {
   COMMON_TIMEZONES,
@@ -63,6 +63,7 @@ export function SettingsPage() {
 
   const [totpSetup, setTotpSetup] = useState<TotpSetupResponse | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  const [liveCurrencies, setLiveCurrencies] = useState<FxRateItem[]>([]);
   const [health, setHealth] = useState<{ status: string; service: string; version: string } | null>(
     null
   );
@@ -72,6 +73,10 @@ export function SettingsPage() {
       .health()
       .then(setHealth)
       .catch(() => setHealth(null));
+    api
+      .getFxRates()
+      .then((res) => setLiveCurrencies(res.rates.filter((r) => r.currency !== 'USDT')))
+      .catch(() => setLiveCurrencies([]));
   }, []);
 
   const handleStartTotp = async () => {
@@ -326,11 +331,17 @@ export function SettingsPage() {
               }}
               className="mono rounded border border-[#1E2433] bg-[#0B0E14] px-3 py-1.5 text-xs text-[#EAECEF] outline-none focus:border-[#089981]"
             >
-              {BASELINE_CURRENCIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.label}
+              {liveCurrencies.length > 0 ? (
+                liveCurrencies.map((c) => (
+                  <option key={c.currency} value={c.currency}>
+                    {c.currency} · {c.name} ({c.rate_per_usd.toFixed(4)} / USD)
+                  </option>
+                ))
+              ) : (
+                <option value={reporting_currency}>
+                  {reporting_currency} (loading live currencies...)
                 </option>
-              ))}
+              )}
             </select>
           </div>
 

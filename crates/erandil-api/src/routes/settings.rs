@@ -28,20 +28,15 @@ pub struct PatchPreferencesBody {
     pub fx_hedge_mode: Option<String>,
 }
 
-pub fn validate_reporting_currency(raw: &str) -> Result<&'static str, (StatusCode, String)> {
-    match raw.trim().to_uppercase().as_str() {
-        "INR" => Ok("INR"),
-        "USD" => Ok("USD"),
-        "EUR" => Ok("EUR"),
-        "GBP" => Ok("GBP"),
-        "AED" => Ok("AED"),
-        "SGD" => Ok("SGD"),
-        "JPY" => Ok("JPY"),
-        _ => Err((
+pub fn validate_reporting_currency(raw: &str) -> Result<String, (StatusCode, String)> {
+    let code = raw.trim().to_uppercase();
+    if code.len() < 3 || code.len() > 4 || !code.chars().all(|c| c.is_ascii_uppercase()) {
+        return Err((
             StatusCode::BAD_REQUEST,
-            "reporting_currency must be one of INR, USD, EUR, GBP, AED, SGD, JPY".to_string(),
-        )),
+            "reporting_currency must be a valid 3-4 letter ISO currency code".to_string(),
+        ));
     }
+    Ok(code)
 }
 
 pub fn validate_fx_usdt_mode(raw: &str) -> Result<&'static str, (StatusCode, String)> {

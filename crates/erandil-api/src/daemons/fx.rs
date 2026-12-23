@@ -11,9 +11,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tracing::{info, warn};
 
-pub const SUPPORTED_BASELINES: &[&str] = &["INR", "USD", "EUR", "GBP", "AED", "SGD", "JPY"];
-const FIAT_QUOTES: &[&str] = &["INR", "EUR", "GBP", "AED", "SGD", "JPY"];
-
 #[derive(Debug, Clone)]
 pub struct FxSpot {
     pub rate_per_usd: f64,
@@ -26,29 +23,26 @@ fn live_fx_cache() -> &'static DashMap<String, FxSpot> {
     static CACHE: OnceLock<DashMap<String, FxSpot>> = OnceLock::new();
     CACHE.get_or_init(|| {
         let m = DashMap::new();
-        let now = Utc::now();
-        // Safe conservative bootstrap values replaced immediately on first Frankfurter/Yahoo tick
-        let defaults = [
-            ("USD", 1.0),
-            ("USDT", 1.0),
-            ("INR", 92.5),
-            ("EUR", 0.92),
-            ("GBP", 0.79),
-            ("AED", 3.6725),
-            ("SGD", 1.34),
-            ("JPY", 154.0),
-        ];
-        for (c, r) in defaults {
-            m.insert(
-                c.to_string(),
-                FxSpot {
-                    rate_per_usd: r,
-                    source: "BOOTSTRAP_DEFAULT".to_string(),
-                    is_stale: true,
-                    updated_at: now,
-                },
-            );
-        }
+        // USD is the mathematical pivot (always 1.0)
+        m.insert(
+            "USD".to_string(),
+            FxSpot {
+                rate_per_usd: 1.0,
+                source: "PIVOT".to_string(),
+                is_stale: false,
+                updated_at: Utc::now(),
+            },
+        );
+        m
+    })
+}
+
+fn currency_names_cache() -> &'static DashMap<String, String> {
+    static NAMES: OnceLock<DashMap<String, String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let m = DashMap::new();
+        m.insert("USD".to_string(), "United States Dollar".to_string());
+        m.insert("USDT".to_string(), "Tether USD".to_string());
         m
     })
 }
@@ -66,6 +60,30 @@ pub fn fx_market_status(now: DateTime<Utc>) -> &'static str {
     }
 }
 
+pub fn is_supported_currency(code: &str) -> bool {
+    let cur = code.trim().to_uppercase();
+    if cur.len() < 3 || cur.len() > 4 || !cur.chars().all(|c| c.is_ascii_uppercase()) {
+        return false;
+    }
+    cur == "USD" || live_fx_cache().contains_key(&cur)
+}
+
+pub fn list_live_currencies() -> Vec<(String, String, FxSpot)> {
+    let mut out: Vec<(String, String, FxSpot)> = live_fx_cache()
+        .iter()
+        .map(|entry| {
+            let code = entry.key().clone();
+            let name = currency_names_cache()
+                .get(&code)
+                .map(|v| v.value().clone())
+                .unwrap_or_else(|| code.clone());
+            (code, name, entry.value().clone())
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 pub fn get_live_rate_per_usd(currency: &str) -> FxSpot {
     let cur = currency.trim().to_uppercase();
     if cur == "USD" {
@@ -81,7 +99,7 @@ pub fn get_live_rate_per_usd(currency: &str) -> FxSpot {
     }
     FxSpot {
         rate_per_usd: 1.0,
-        source: "UNKNOWN".to_string(),
+        source: "UNAVAILABLE".to_string(),
         is_stale: true,
         updated_at: Utc::now(),
     }
@@ -249,23 +267,21 @@ struct CoinbaseTicker {
 }
 
 async fn seed_cache_from_db(pool: &PgPool) {
-    for cur in ["INR", "EUR", "GBP", "AED", "SGD", "JPY", "USDT"] {
-        if let Ok(Some(r)) = sqlx::query(
-            r#"
-            SELECT rate_per_usd, source, is_stale, ts
-            FROM fx_rates_history
-            WHERE currency = $1
-            ORDER BY ts DESC
-            LIMIT 1
-            "#,
-        )
-        .bind(cur)
-        .fetch_optional(pool)
-        .await
-        {
+    if let Ok(rows) = sqlx::query(
+        r#"
+        SELECT DISTINCT ON (currency) currency, rate_per_usd, source, is_stale, ts
+        FROM fx_rates_history
+        ORDER BY currency, ts DESC
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    {
+        for r in rows {
+            let cur: String = r.get("currency");
             if let Some(val) = r.get::<Decimal, _>("rate_per_usd").to_f64() {
                 live_fx_cache().insert(
-                    cur.to_string(),
+                    cur,
                     FxSpot {
                         rate_per_usd: val,
                         source: r.get("source"),
@@ -278,27 +294,39 @@ async fn seed_cache_from_db(pool: &PgPool) {
     }
 }
 
+async fn fetch_currency_names(client: &reqwest::Client) {
+    let url = "https://api.frankfurter.app/currencies";
+    if let Ok(resp) = client.get(url).timeout(Duration::from_secs(8)).send().await
+        && resp.status().is_success()
+        && let Ok(map) = resp.json::<HashMap<String, String>>().await
+    {
+        for (code, name) in map {
+            currency_names_cache().insert(code.to_uppercase(), name);
+        }
+        info!(count = currency_names_cache().len(), "loaded dynamic currency names from Frankfurter");
+    }
+}
+
 async fn backfill_frankfurter(pool: &PgPool, client: &reqwest::Client) {
-    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fx_rates_history")
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-    if existing >= 500 {
+    let distinct_curs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT currency) FROM fx_rates_history WHERE currency <> 'USDT'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    if distinct_curs >= 20 {
         return;
     }
 
     let start = (Utc::now() - chrono::TimeDelta::days(365)).format("%Y-%m-%d");
-    let url = format!(
-        "https://api.frankfurter.app/{start}..?from=USD&to=INR,EUR,GBP,AED,SGD,JPY"
-    );
-    match client.get(&url).timeout(Duration::from_secs(12)).send().await {
+    let url = format!("https://api.frankfurter.app/{start}..?from=USD");
+    match client.get(&url).timeout(Duration::from_secs(15)).send().await {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(body) = resp.json::<FrankfurterSeries>().await {
                 let mut inserted = 0usize;
                 for (date_str, map) in body.rates {
                     if let Ok(d) = NaiveDate::parse_from_str(&date_str, "%Y-%m-%d") {
-                        let ts = Utc
-                            .from_utc_datetime(&d.and_hms_opt(16, 0, 0).unwrap());
+                        let ts = Utc.from_utc_datetime(&d.and_hms_opt(16, 0, 0).unwrap());
                         for (cur, rate) in map {
                             let dec = Decimal::from_f64_retain(rate).unwrap_or(Decimal::ONE);
                             if sqlx::query(
@@ -309,7 +337,7 @@ async fn backfill_frankfurter(pool: &PgPool, client: &reqwest::Client) {
                                 "#,
                             )
                             .bind(ts)
-                            .bind(&cur)
+                            .bind(cur.to_uppercase())
                             .bind(dec)
                             .execute(pool)
                             .await
@@ -320,7 +348,7 @@ async fn backfill_frankfurter(pool: &PgPool, client: &reqwest::Client) {
                         }
                     }
                 }
-                info!(inserted, "backfilled FX history from Frankfurter");
+                info!(inserted, "backfilled full dynamic FX history from Frankfurter");
             }
         }
         Err(e) => warn!(error = %e, "Frankfurter backfill failed; will retry on live poll"),
@@ -328,27 +356,35 @@ async fn backfill_frankfurter(pool: &PgPool, client: &reqwest::Client) {
     }
 }
 
-async fn poll_frankfurter_latest(pool: &PgPool, redis: &mut ConnectionManager, client: &reqwest::Client) -> bool {
-    let url = "https://api.frankfurter.app/latest?from=USD&to=INR,EUR,GBP,AED,SGD,JPY";
+async fn poll_frankfurter_latest(
+    pool: &PgPool,
+    redis: &mut ConnectionManager,
+    client: &reqwest::Client,
+) -> bool {
+    let url = "https://api.frankfurter.app/latest?from=USD";
     match client.get(url).timeout(Duration::from_secs(8)).send().await {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(body) = resp.json::<FrankfurterLatest>().await {
                 let now = Utc::now();
                 let is_weekend = fx_market_status(now) == "WEEKEND_CARRY";
-                for cur in FIAT_QUOTES {
-                    if let Some(&rate) = body.rates.get(*cur) {
-                        store_fx_point(
-                            pool,
-                            redis,
-                            cur,
-                            rate,
-                            if is_weekend { "CARRY_FORWARD" } else { "FRANKFURTER_V2" },
-                            now,
-                            false,
-                        )
-                        .await;
-                    }
+                let count = body.rates.len();
+                for (cur, rate) in body.rates {
+                    store_fx_point(
+                        pool,
+                        redis,
+                        &cur.to_uppercase(),
+                        rate,
+                        if is_weekend {
+                            "CARRY_FORWARD"
+                        } else {
+                            "FRANKFURTER_LIVE"
+                        },
+                        now,
+                        false,
+                    )
+                    .await;
                 }
+                info!(count, "polled live FX rates from Frankfurter");
                 return true;
             }
         }
@@ -389,9 +425,10 @@ pub fn spawn_fx_daemon(pool: PgPool, mut redis: ConnectionManager) {
             .unwrap_or_default();
 
         seed_cache_from_db(&pool).await;
-        backfill_frankfurter(&pool, &client).await;
+        fetch_currency_names(&client).await;
         let _ = poll_frankfurter_latest(&pool, &mut redis, &client).await;
         poll_usdt_peg(&pool, &mut redis, &client).await;
+        backfill_frankfurter(&pool, &client).await;
 
         let mut fiat_tick = tokio::time::interval(Duration::from_secs(120));
         let mut usdt_tick = tokio::time::interval(Duration::from_secs(30));
