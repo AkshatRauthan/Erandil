@@ -186,4 +186,22 @@ export const journalProfileApi = {
     );
   },
 
+  // Real FX Engine & Cross-Currency Attribution
+  getFxRates: () =>
+    rawRequest<import('../types/fx').FxRatesResponse>('/api/v1/fx/rates'),
+  getFxAttribution: (params: {
+    mode: string;
+    baseline?: string;
+    usdtMode?: string;
+    days?: number;
+  }) => {
+    const qs = new URLSearchParams({ mode: params.mode });
+    if (params.baseline) qs.set('baseline', params.baseline);
+    if (params.usdtMode) qs.set('usdt_mode', params.usdtMode);
+    if (params.days) qs.set('days', String(params.days));
+    return rawRequest<import('../types/fx').FxAttributionResponse>(
+      `/api/v1/analytics/fx-attribution?${qs.toString()}`
+    );
+  },
+
 };

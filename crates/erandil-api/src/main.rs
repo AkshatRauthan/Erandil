@@ -176,6 +176,7 @@ async fn main() -> anyhow::Result<()> {
         dev_ws_tx,
     };
 
+    crate::daemons::fx::spawn_fx_daemon(state.pool.clone(), state.redis.clone());
     crate::modules::markets_intel::handlers::spawn_markets_cache_warmer(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;

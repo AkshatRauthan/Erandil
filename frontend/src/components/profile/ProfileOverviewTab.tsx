@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ColorType, createChart, type IChartApi, type Time } from 'lightweight-charts';
 import { ArrowRight, Star } from 'lucide-react';
+import { usePreferencesStore } from '../../stores/usePreferencesStore';
 import {
   SUB_SEGMENT_META,
   type ProfileOverviewResponse,
@@ -9,6 +10,7 @@ import {
 } from '../../types/profile';
 import { formatMoney } from '../../utils/format';
 import { formatTimeInTz, formatTzAbbr } from '../../utils/timezone';
+import { FxAttributionCard } from './FxAttributionCard';
 
 interface ProfileOverviewTabProps {
   data: ProfileOverviewResponse;
@@ -17,6 +19,7 @@ interface ProfileOverviewTabProps {
 }
 
 export function ProfileOverviewTab({ data, basis, timezone }: ProfileOverviewTabProps) {
+  const { reporting_currency, fx_usdt_mode } = usePreferencesStore();
   const chartBoxRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
 
@@ -162,6 +165,14 @@ export function ProfileOverviewTab({ data, basis, timezone }: ProfileOverviewTab
           </div>
         ))}
       </div>
+
+      {/* Real FX Return Attribution Waterfall */}
+      <FxAttributionCard
+        mode={data.mode}
+        baseline={basis === 'USD' ? 'USD' : basis === 'INR' ? 'INR' : reporting_currency}
+        usdtMode={fx_usdt_mode}
+        days={data.range === '7D' ? 7 : data.range === '90D' ? 90 : data.range === 'ALL' ? 365 : 30}
+      />
 
       {/* Band 2: Indexed-to-100 Curve (62%) + Segment Behavioral Health (38%) */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">

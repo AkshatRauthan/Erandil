@@ -1,6 +1,6 @@
 use super::shared::{
-    INDICATIVE_USD_INR, compute_day_streak, convert_currency, has_mistake, load_user_accounts,
-    normalize_mode, resolve_user_id_for_profile, classify_sub_segment,
+    classify_sub_segment, compute_day_streak, convert_currency, has_mistake, live_usd_inr_rate,
+    load_user_accounts, normalize_mode, resolve_user_id_for_profile,
 };
 use crate::modules::journal::daily::{local_date_in_tz, parse_tz_or_default};
 use crate::modules::journal::handlers::{EnrichedJournalTrade, load_enriched_trades};
@@ -235,6 +235,8 @@ pub async fn get_profile_overview(
     let mut currency_cards = Vec::new();
     let mut combined_nav_est = 0.0;
     let mut combined_init_est = 0.0;
+    let live_usdinr = live_usd_inr_rate();
+    let fx_stale = crate::daemons::fx::get_live_rate_per_usd("INR").is_stale;
     for cur in ["INR", "USD", "USDT"] {
         let subset: Vec<&AccountSummaryItem> = all_account_summaries
             .iter()
@@ -250,8 +252,10 @@ pub async fn get_profile_overview(
         let real: f64 = subset.iter().map(|a| a.realized_pnl).sum();
         let ret = if init > 0.0 { (eq - init) / init * 100.0 } else { 0.0 };
         let cnt: usize = subset.iter().map(|a| a.closed_trades).sum();
-        combined_nav_est += convert_currency(eq, cur, &reporting_currency, INDICATIVE_USD_INR);
-        combined_init_est += convert_currency(init, cur, &reporting_currency, INDICATIVE_USD_INR);
+        let (rate_to_rep, _) = crate::daemons::fx::get_cross_rate_live(cur, &reporting_currency, "LIVE_PEG");
+        let _ = convert_currency;
+        combined_nav_est += eq * rate_to_rep;
+        combined_init_est += init * rate_to_rep;
         currency_cards.push(CurrencyFootprintCard {
             currency: cur.to_string(),
             initial_capital: init,
@@ -409,8 +413,8 @@ pub async fn get_profile_overview(
         mode: mode.to_string(),
         range,
         reporting_currency,
-        fx_rate_usdinr: INDICATIVE_USD_INR,
-        fx_is_indicative: true,
+        fx_rate_usdinr: live_usdinr,
+        fx_is_indicative: fx_stale,
         combined_nav_estimate: combined_nav_est,
         combined_initial_estimate: combined_init_est,
         combined_return_pct,

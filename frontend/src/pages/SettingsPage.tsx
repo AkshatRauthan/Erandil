@@ -6,6 +6,7 @@ import { useAuthStore } from '../stores/useAuthStore';
 import { useMarketStore, useToastStore } from '../stores/useMarketStore';
 import { usePreferencesStore } from '../stores/usePreferencesStore';
 import type { TotpSetupResponse } from '../types/api';
+import { BASELINE_CURRENCIES, type BaselineCurrency, type FxUsdtMode } from '../types/fx';
 import { formatMoney } from '../utils/format';
 import {
   COMMON_TIMEZONES,
@@ -18,8 +19,16 @@ export function SettingsPage() {
   const { user, isGuestMode, refreshUser } = useAuthStore();
   const { wsConnected, wsMode, wsLatencyMs, accounts, refreshAccountState, marketSegment, equityRegion } =
     useMarketStore();
-  const { timezone_mode, timezone_override, saving: tzSaving, hydrate: hydratePrefs, setTimezone } =
-    usePreferencesStore();
+  const {
+    timezone_mode,
+    timezone_override,
+    reporting_currency,
+    fx_usdt_mode,
+    saving: tzSaving,
+    hydrate: hydratePrefs,
+    setTimezone,
+    setFxPreference,
+  } = usePreferencesStore();
   const pushToast = useToastStore((s) => s.push);
   const isAuthenticated = Boolean(user && !isGuestMode);
 
@@ -276,6 +285,86 @@ export function SettingsPage() {
             ))}
           </select>
           {tzSaving && <span className="mono text-[11px] text-[#848E9C]">Saving...</span>}
+        </div>
+      </div>
+
+      {/* Baseline Currency & FX Attribution */}
+      <div className="rounded border border-[#1E2433] bg-[#12161F] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-[#089981]" />
+            <h2 className="text-sm font-bold">Baseline Currency &amp; FX Attribution</h2>
+          </div>
+          <span className="mono rounded border border-[#1E2433] bg-[#0B0E14] px-2 py-0.5 text-[11px] font-semibold text-[#089981]">
+            Baseline: {reporting_currency}
+          </span>
+        </div>
+
+        <p className="text-xs text-[#848E9C]">
+          Execution, orderbooks, margin, and ledger always stay in the instrument&apos;s native
+          currency (INR / USD / USDT). Baseline currency is your read-side lens for FX return
+          decomposition in <strong className="text-[#EAECEF]">/profile</strong>.
+        </p>
+
+        <div className="flex flex-wrap items-center gap-4 text-xs">
+          <div className="flex items-center gap-2">
+            <label htmlFor="baseline-currency-select" className="font-semibold text-[#848E9C]">
+              Baseline Currency
+            </label>
+            <select
+              id="baseline-currency-select"
+              data-testid="baseline-currency-select"
+              value={reporting_currency}
+              disabled={tzSaving}
+              onChange={(e) => {
+                const code = e.target.value as BaselineCurrency;
+                void setFxPreference({ reporting_currency: code }, isAuthenticated)
+                  .then(() =>
+                    pushToast({ title: 'Baseline Currency Saved', detail: code, tone: 'bull' })
+                  )
+                  .catch(() => pushToast({ title: 'Save Failed', tone: 'bear' }));
+              }}
+              className="mono rounded border border-[#1E2433] bg-[#0B0E14] px-3 py-1.5 text-xs text-[#EAECEF] outline-none focus:border-[#089981]"
+            >
+              {BASELINE_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-[#848E9C]">USDT Peg Mode</span>
+            <div className="flex rounded border border-[#1E2433] bg-[#0B0E14] p-0.5 font-semibold">
+              {(
+                [
+                  ['LIVE_PEG', 'Live USDT/USD'],
+                  ['PARITY', '1:1 Parity'],
+                ] as Array<[FxUsdtMode, string]>
+              ).map(([m, lbl]) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={tzSaving}
+                  onClick={() => {
+                    void setFxPreference({ fx_usdt_mode: m }, isAuthenticated)
+                      .then(() =>
+                        pushToast({ title: 'USDT Peg Mode Saved', detail: lbl, tone: 'bull' })
+                      )
+                      .catch(() => pushToast({ title: 'Save Failed', tone: 'bear' }));
+                  }}
+                  className={`rounded px-2.5 py-1 text-[11px] ${
+                    fx_usdt_mode === m
+                      ? 'bg-[#089981]/20 text-[#089981]'
+                      : 'text-[#848E9C] hover:text-[#EAECEF]'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 

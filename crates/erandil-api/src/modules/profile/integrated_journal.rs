@@ -1,7 +1,7 @@
 use super::shared::{
-    INDICATIVE_USD_INR, MISTAKE_TAGS, classify_sub_segment, compute_day_streak, convert_currency,
-    load_user_accounts, normalize_mode, parse_month, parse_segments_filter,
-    resolve_user_id_for_profile, segment_canonical_tz, AccMeta,
+    AccMeta, MISTAKE_TAGS, classify_sub_segment, compute_day_streak, convert_currency,
+    live_usd_inr_rate, load_user_accounts, normalize_mode, parse_month, parse_segments_filter,
+    resolve_user_id_for_profile, segment_canonical_tz,
 };
 use crate::modules::journal::daily::{
     DailySessionRecord, LinkedCoachingReportSummary, day_bounds_utc, local_date_in_tz,
@@ -258,7 +258,7 @@ pub async fn get_integrated_calendar(
             }
             total_r += t.r_multiple.unwrap_or(0.0);
             composite_ret += ret_pct;
-            est_base_pnl += convert_currency(pnl, cur, &reporting_currency, INDICATIVE_USD_INR);
+            est_base_pnl += convert_currency(pnl, cur, &reporting_currency, live_usd_inr_rate());
             let ce = by_cur.entry(cur.clone()).or_insert((0.0, 0.0));
             ce.0 += pnl;
             ce.1 += ret_pct;
@@ -345,7 +345,7 @@ pub async fn get_integrated_calendar(
         month: month_str,
         timezone: tz.name().to_string(),
         reporting_currency,
-        fx_rate_usdinr: INDICATIVE_USD_INR,
+        fx_rate_usdinr: live_usd_inr_rate(),
         winning_days,
         losing_days,
         current_streak: compute_day_streak(&daily_rets),
@@ -552,7 +552,7 @@ pub async fn get_integrated_day(
         date: date.format("%Y-%m-%d").to_string(),
         timezone: tz.name().to_string(),
         reporting_currency,
-        fx_rate_usdinr: INDICATIVE_USD_INR,
+        fx_rate_usdinr: live_usd_inr_rate(),
         total_trades,
         win_rate: if total_trades > 0 { wins as f64 / total_trades as f64 * 100.0 } else { 0.0 },
         total_r,

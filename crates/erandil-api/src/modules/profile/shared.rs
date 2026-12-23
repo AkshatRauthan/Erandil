@@ -10,7 +10,9 @@ use sqlx::Row;
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
-pub(crate) const INDICATIVE_USD_INR: f64 = 84.50;
+pub(crate) fn live_usd_inr_rate() -> f64 {
+    crate::daemons::fx::get_live_rate_per_usd("INR").rate_per_usd
+}
 pub(crate) const MISTAKE_TAGS: &[&str] = &[
     "FOMO",
     "Over-sized",
