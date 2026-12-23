@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Globe, TrendingDown, TrendingUp } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Globe, TrendingDown, TrendingUp } from 'lucide-react';
 import { api } from '../../api/client';
 import {
   formatBaselineMoney,
@@ -126,6 +127,12 @@ export function FxAttributionCard({
           <span>
             USDT/USD: <strong className="text-[#EAECEF]">{data.usdt_usd_peg.toFixed(4)}</strong>
           </span>
+          <Link
+            to="/profile?tab=fx"
+            className="flex items-center gap-0.5 font-semibold text-[#3B82F6] hover:underline"
+          >
+            FX &amp; Macro <ArrowRight className="h-3 w-3" />
+          </Link>
         </div>
       </div>
 

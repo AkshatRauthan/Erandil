@@ -238,4 +238,19 @@ export const journalProfileApi = {
     }>(`/api/v1/analytics/tax-estimate?${qs.toString()}`);
   },
 
+  getProfileFxMacro: (params: {
+    baseline?: string;
+    horizon: string;
+    mode: string;
+  }) => {
+    const qs = new URLSearchParams({
+      horizon: params.horizon,
+      mode: params.mode,
+    });
+    if (params.baseline) qs.set('baseline', params.baseline);
+    return rawRequest<import('../types/fx').FxMacroResponse>(
+      `/api/v1/profile/fx-macro?${qs.toString()}`
+    );
+  },
+
 };

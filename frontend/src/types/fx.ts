@@ -78,3 +78,53 @@ export interface FxAttributionResponse {
   insight: string;
   currencies: CurrencyFxBreakdown[];
 }
+
+export interface CrossMatrixCell {
+  base: string;
+  quote: string;
+  spot: number;
+  prev_spot: number;
+  change_pct: number;
+}
+
+export interface UsdtPegInfo {
+  usdt_to_usd: number;
+  basis_bps: number;
+  min_30d: number;
+  max_30d: number;
+  mode: string;
+}
+
+export interface StrengthPoint {
+  ts: number;
+  index: number;
+  spot_vs_baseline: number;
+}
+
+export interface CurrencyStrengthSeries {
+  currency: string;
+  latest_index: number;
+  points: StrengthPoint[];
+}
+
+export interface AccountExposureItem {
+  account_id: string;
+  label: string;
+  currency: string;
+  native_equity: number;
+  spot_to_baseline: number;
+  baseline_equity: number;
+  is_foreign: boolean;
+}
+
+export interface FxMacroResponse {
+  baseline: string;
+  horizon: string;
+  fx_market_status: 'LIVE' | 'WEEKEND_CARRY';
+  as_of: string;
+  currencies: string[];
+  matrix: CrossMatrixCell[];
+  usdt_peg: UsdtPegInfo;
+  strength_series: CurrencyStrengthSeries[];
+  account_exposures: AccountExposureItem[];
+}

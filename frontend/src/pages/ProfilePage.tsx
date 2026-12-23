@@ -5,6 +5,7 @@ import {
   BookOpen,
   ExternalLink,
   Flame,
+  Globe,
   LayoutDashboard,
   RotateCcw,
   Settings,
@@ -13,6 +14,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { FxMacroTab } from '../components/profile/FxMacroTab';
 import { IntegratedJournalTab } from '../components/profile/IntegratedJournalTab';
 import { ProfileOverviewTab } from '../components/profile/ProfileOverviewTab';
 import { useAuthStore } from '../stores/useAuthStore';
@@ -22,7 +24,7 @@ import type { ProfileOverviewResponse, ReportingBasis } from '../types/profile';
 import { formatMoney } from '../utils/format';
 import { formatDateInTz, formatTzAbbr } from '../utils/timezone';
 
-type ProfileTab = 'overview' | 'journal' | 'discipline' | 'tearsheets' | 'accounts';
+type ProfileTab = 'overview' | 'journal' | 'fx' | 'discipline' | 'tearsheets' | 'accounts';
 
 function initialsFromIdentity(displayName?: string | null, email?: string | null): string {
   const src = displayName?.trim() || email?.split('@')[0] || 'ER';
@@ -35,7 +37,8 @@ export function ProfilePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, isGuestMode } = useAuthStore();
   const { accounts, activeAccountId, refreshAccountState } = useMarketStore();
-  const { timezone_mode, timezone_override, hydrate: hydratePrefs } = usePreferencesStore();
+  const { timezone_mode, timezone_override, reporting_currency, hydrate: hydratePrefs } =
+    usePreferencesStore();
   const pushToast = useToastStore((s) => s.push);
 
   const isAuthenticated = Boolean(user && !isGuestMode);
@@ -52,7 +55,8 @@ export function ProfilePage() {
 
   const tabParam = searchParams.get('tab') as ProfileTab | null;
   const activeTab: ProfileTab =
-    tabParam && ['overview', 'journal', 'discipline', 'tearsheets', 'accounts'].includes(tabParam)
+    tabParam &&
+    ['overview', 'journal', 'fx', 'discipline', 'tearsheets', 'accounts'].includes(tabParam)
       ? tabParam
       : 'overview';
 
@@ -99,6 +103,7 @@ export function ProfilePage() {
   const tabs: Array<{ id: ProfileTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'journal', label: 'Integrated Journal', icon: BookOpen },
+    { id: 'fx', label: 'FX & Macro', icon: Globe },
     { id: 'discipline', label: 'Discipline & Challenges', icon: Award },
     { id: 'tearsheets', label: 'Verified Tearsheets', icon: ShieldCheck },
     { id: 'accounts', label: 'Accounts & Capital', icon: Wallet },
@@ -280,6 +285,8 @@ export function ProfilePage() {
             <ProfileOverviewTab data={overview} basis={basis} timezone={calendarTz} />
           ) : activeTab === 'journal' ? (
             <IntegratedJournalTab mode={mode} timezone={calendarTz} initialDate={todayStr} />
+          ) : activeTab === 'fx' ? (
+            <FxMacroTab baseline={reporting_currency} mode={mode} />
           ) : activeTab === 'discipline' ? (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="rounded-md border border-[#1E2433] bg-[#12161F] p-5 space-y-3">
